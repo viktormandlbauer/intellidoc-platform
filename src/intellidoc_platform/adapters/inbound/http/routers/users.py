@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 
 from intellidoc_platform.adapters.inbound.http.dependencies import CurrentPrincipal, Services
 from intellidoc_platform.adapters.inbound.http.errors import error_responses
@@ -27,7 +27,11 @@ MAX_PAGE_SIZE = 200
     responses=error_responses(401, 403, 409, 422),
 )
 def create_user(
-    body: UserCreate, principal: CurrentPrincipal, services: Services, response: Response
+    body: UserCreate,
+    principal: CurrentPrincipal,
+    services: Services,
+    request: Request,
+    response: Response,
 ) -> UserResponse:
     """REQ-USR-2. Returns 409 if the username is taken (case-insensitive)."""
     user = services.users.create(
@@ -36,7 +40,7 @@ def create_user(
         password=body.password,
         is_global_admin=body.is_global_admin,
     )
-    response.headers["Location"] = f"/users/{user.id}"
+    response.headers["Location"] = request.url_for("read_user", user_id=user.id).path
     return UserResponse.from_user(user)
 
 

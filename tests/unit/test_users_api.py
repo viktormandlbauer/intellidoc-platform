@@ -46,7 +46,7 @@ def test_ac_2_1_created_user_can_log_in(api: Api) -> None:
     assert body["active"] is True
     assert body["is_global_admin"] is False
     assert set(body) == {"id", "username", "active", "is_global_admin"}
-    assert response.headers["Location"] == f"/users/{body['id']}"
+    assert response.headers["Location"] == f"/api/v1/users/{body['id']}"
 
     token = api.login("frank", NEW_PASSWORD)
     me = api.client.get("/users/me", headers={"Authorization": f"Bearer {token}"})

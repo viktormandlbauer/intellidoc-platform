@@ -80,7 +80,7 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 ```sh
 uv sync                    # install dependencies
 cp .env.example .env       # set the values marked "required", including the bootstrap credentials
-docker compose up --build  # start the stack; the API listens on http://localhost:8000
+docker compose up --build  # start the stack; the API is at http://localhost:8000/api/v1
 ```
 
 Swagger UI is at `/docs`: use "Authorize" with the bootstrap credentials to call the protected endpoints.
@@ -116,6 +116,7 @@ CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentat
 - **Configuration** comes only from environment variables, so the deployment stays portable to an orchestrator; every variable is documented in `.env.example` with its default.
 - **Secrets** (signing secret, bootstrap password, the external answer provider's API key) are never committed, logged, stored in the database or returned by the API.
 - **Logging:** no passwords, tokens, API keys or document text in logs.
+- **API paths:** every route is under `/api/v1` (`API_PREFIX` in `adapters/inbound/http/paths.py`); an incompatible change to the API gets a new prefix. `/openapi.json` and `/docs` stay at the root.
 - **Errors:** every error response uses the one JSON error format with code and message (`ErrorResponse` in `adapters/inbound/http/errors.py`); document each error status of a route with `error_responses(...)` so it appears in the OpenAPI specification.
   An operation the Principal's role does not permit returns 403; a repository or document the Principal has no role for returns 404, so its existence is not disclosed.
 - **Permission filter:** search and answers get their scope only from the access policy as a `RepositoryScope`; never add a query path without it.

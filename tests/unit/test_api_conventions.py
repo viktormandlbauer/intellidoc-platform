@@ -4,7 +4,7 @@ from typing import Any
 
 from openapi_spec_validator import validate
 
-from tests.unit.conftest import Api
+from tests.unit.conftest import ROOT, Api
 
 
 def test_health_needs_no_authentication(api: Api) -> None:
@@ -12,6 +12,22 @@ def test_health_needs_no_authentication(api: Api) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_health_returns_503_when_the_database_is_unreachable(api: Api) -> None:
+    api.health.healthy = False
+
+    response = api.client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "service_unavailable"
+
+
+def test_api_routes_are_versioned(api: Api) -> None:
+    spec: dict[str, Any] = api.client.get(f"{ROOT}/openapi.json").json()
+
+    assert all(path.startswith("/api/v1/") for path in spec["paths"])
+    assert api.client.get(f"{ROOT}/health").status_code == 404
 
 
 def test_unknown_route_uses_error_format(api: Api) -> None:
@@ -29,14 +45,14 @@ def test_wrong_method_uses_error_format(api: Api) -> None:
 
 
 def test_openapi_specification_is_valid(api: Api) -> None:
-    spec = api.client.get("/openapi.json").json()
+    spec = api.client.get(f"{ROOT}/openapi.json").json()
 
     validate(spec)
     assert spec["openapi"].startswith("3.")
 
 
 def test_every_documented_error_uses_the_error_format(api: Api) -> None:
-    spec: dict[str, Any] = api.client.get("/openapi.json").json()
+    spec: dict[str, Any] = api.client.get(f"{ROOT}/openapi.json").json()
     error_ref = "#/components/schemas/ErrorResponse"
     checked = 0
 
@@ -54,8 +70,8 @@ def test_every_documented_error_uses_the_error_format(api: Api) -> None:
 
 
 def test_every_route_except_login_and_health_requires_authentication(api: Api) -> None:
-    spec: dict[str, Any] = api.client.get("/openapi.json").json()
-    public = {("post", "/auth/token"), ("get", "/health")}
+    spec: dict[str, Any] = api.client.get(f"{ROOT}/openapi.json").json()
+    public = {("post", "/api/v1/auth/token"), ("get", "/api/v1/health")}
 
     for path, operations in spec["paths"].items():
         for method, operation in operations.items():
@@ -67,4 +83,4 @@ def test_every_route_except_login_and_health_requires_authentication(api: Api) -
 
 
 def test_swagger_ui_is_served(api: Api) -> None:
-    assert api.client.get("/docs").status_code == 200
+    assert api.client.get(f"{ROOT}/docs").status_code == 200

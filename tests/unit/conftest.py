@@ -9,13 +9,18 @@ from fastapi.testclient import TestClient
 
 from intellidoc_platform.adapters.inbound.http.app import create_app
 from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
+from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
 from intellidoc_platform.adapters.outbound.memory.clock import ManualClock
+from intellidoc_platform.adapters.outbound.memory.health import InMemoryHealthProbe
 from intellidoc_platform.adapters.outbound.memory.metadata import InMemoryStore
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.domain.users import User
 from tests.helpers import JWT_SECRET, PASSWORD, add_users, fast_hasher, make_user
+
+# Absolute URLs below ROOT reach routes outside the API prefix, e.g. f"{ROOT}/openapi.json".
+ROOT = "http://testserver"
 
 
 class SpyHasher:
@@ -39,6 +44,7 @@ class Api:
     store: InMemoryStore
     clock: ManualClock
     hasher: SpyHasher
+    health: InMemoryHealthProbe
     users: dict[str, User]
 
     def login(self, username: str, password: str = PASSWORD) -> str:
@@ -61,6 +67,7 @@ def api() -> Iterator[Api]:
     store = InMemoryStore()
     clock = ManualClock()
     hasher = SpyHasher()
+    health = InMemoryHealthProbe()
     tokens = JwtTokens(
         secret=JWT_SECRET,
         lifetime=timedelta(minutes=60),
@@ -70,6 +77,7 @@ def api() -> Iterator[Api]:
     services = ApiServices(
         authenticator=tokens,
         clock=clock,
+        health=health,
         login=Login(store.unit_of_work, hasher, tokens),
         users=UserManagement(store.unit_of_work, hasher),
     )
@@ -80,5 +88,8 @@ def api() -> Iterator[Api]:
         "carol": make_user("carol"),
     }
     add_users(store.unit_of_work, *users.values())
-    with TestClient(create_app(services)) as client:
-        yield Api(client=client, store=store, clock=clock, hasher=hasher, users=users)
+    # Relative request paths are resolved under the API prefix, e.g. "/users" -> "/api/v1/users".
+    with TestClient(create_app(services), base_url=f"{ROOT}{API_PREFIX}") as client:
+        yield Api(
+            client=client, store=store, clock=clock, hasher=hasher, health=health, users=users
+        )

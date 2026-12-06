@@ -75,6 +75,12 @@ class LastGlobalAdmin(Conflict):
         super().__init__("The last active Global Admin cannot be deactivated or demoted.")
 
 
+class ServiceUnavailable(DomainError):
+    """A service the operation depends on, e.g. the database, cannot be reached."""
+
+    code = "service_unavailable"
+
+
 class BootstrapNotConfigured(DomainError):
     """No Global Admin exists and no bootstrap credentials are configured (REQ-USR-1)."""
 

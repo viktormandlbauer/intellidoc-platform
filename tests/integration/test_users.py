@@ -130,9 +130,12 @@ def test_global_admin_flag_and_rename(client: httpx2.Client, admin: dict[str, st
     client.post(f"/users/{user_id}/deactivate", headers=admin)
 
 
-def test_openapi_specification_is_published_and_valid(client: httpx2.Client) -> None:
-    validate(client.get("/openapi.json").json())
-    assert client.get("/docs").status_code == 200
+def test_openapi_specification_is_published_and_valid(
+    client: httpx2.Client, settings: IntegrationSettings
+) -> None:
+    root = settings.intellidoc_api_url
+    validate(client.get(f"{root}/openapi.json").json())
+    assert client.get(f"{root}/docs").status_code == 200
 
 
 def test_errors_use_the_json_error_format(client: httpx2.Client, admin: dict[str, str]) -> None:

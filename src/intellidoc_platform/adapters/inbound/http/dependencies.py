@@ -6,8 +6,9 @@ from typing import Annotated
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 
+from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
 from intellidoc_platform.application.auth import Login
-from intellidoc_platform.application.ports import Authenticator, Clock
+from intellidoc_platform.application.ports import Authenticator, Clock, HealthProbe
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.domain.errors import AuthenticationFailed
 from intellidoc_platform.domain.users import Principal
@@ -19,6 +20,7 @@ class ApiServices:
 
     authenticator: Authenticator
     clock: Clock
+    health: HealthProbe
     login: Login
     users: UserManagement
 
@@ -30,8 +32,8 @@ def get_services(request: Request) -> ApiServices:
 
 Services = Annotated[ApiServices, Depends(get_services)]
 
-# Relative token URL, so Swagger UI's "Authorize" also works behind a path prefix.
-_bearer = OAuth2PasswordBearer(tokenUrl="auth/token", auto_error=False)
+# Relative to Swagger UI at /docs, so "Authorize" also works behind a reverse-proxy path prefix.
+_bearer = OAuth2PasswordBearer(tokenUrl=f"{API_PREFIX.lstrip('/')}/auth/token", auto_error=False)
 
 
 def get_principal(services: Services, token: Annotated[str | None, Depends(_bearer)]) -> Principal:

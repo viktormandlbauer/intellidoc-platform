@@ -12,6 +12,8 @@ import httpx2
 import pytest
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -30,7 +32,9 @@ def settings() -> IntegrationSettings:
 
 @pytest.fixture(scope="session")
 def client(settings: IntegrationSettings) -> Iterator[httpx2.Client]:
-    with httpx2.Client(base_url=settings.intellidoc_api_url, timeout=10) as client:
+    # Relative request paths are resolved under the API prefix, e.g. "/users" -> "/api/v1/users".
+    base_url = f"{settings.intellidoc_api_url}{API_PREFIX}"
+    with httpx2.Client(base_url=base_url, timeout=10) as client:
         deadline = time.monotonic() + 60
         while True:
             try:

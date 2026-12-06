@@ -1,5 +1,6 @@
 """Metadata store in PostgreSQL (ADR-0009), via SQLAlchemy Core."""
 
+import logging
 from types import TracebackType
 from typing import Self
 from uuid import UUID
@@ -17,7 +18,7 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from intellidoc_platform.adapters.outbound.postgres.tables import USERNAME_UNIQUE_INDEX, users
 from intellidoc_platform.domain.errors import UsernameTaken
@@ -27,8 +28,32 @@ from intellidoc_platform.domain.users import User, Username
 GLOBAL_ADMIN_LOCK_KEY = 0x1D0C_0001
 
 
+logger = logging.getLogger(__name__)
+
+# Seconds to wait for a new database connection, so an unreachable database fails requests and
+# the health check quickly instead of hanging.
+CONNECT_TIMEOUT_SECONDS = 3
+
+
 def create_database_engine(url: str) -> Engine:
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(
+        url, pool_pre_ping=True, connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS}
+    )
+
+
+class PostgresHealthProbe:
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def check(self) -> bool:
+        try:
+            with self._engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except SQLAlchemyError as error:
+            # Only the error type: messages can contain connection details.
+            logger.warning("Database health check failed: %s", type(error).__name__)
+            return False
+        return True
 
 
 def _to_user(row: Row[UUID, str, str, bool, bool, int]) -> User:

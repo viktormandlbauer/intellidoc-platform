@@ -12,6 +12,7 @@ from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
 from intellidoc_platform.adapters.outbound.auth.argon2_hasher import Argon2PasswordHasher
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
 from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
+    PostgresHealthProbe,
     PostgresUnitOfWork,
     create_database_engine,
 )
@@ -42,6 +43,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     services = ApiServices(
         authenticator=tokens,
         clock=clock,
+        health=PostgresHealthProbe(engine),
         login=Login(unit_of_work, hasher, tokens),
         users=UserManagement(unit_of_work, hasher),
     )

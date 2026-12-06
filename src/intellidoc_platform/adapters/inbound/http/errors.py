@@ -17,6 +17,7 @@ from intellidoc_platform.domain.errors import (
     Forbidden,
     InvalidValue,
     NotFound,
+    ServiceUnavailable,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ _STATUS_BY_ERROR: list[tuple[type[DomainError], int]] = [
     (Forbidden, 403),
     (NotFound, 404),
     (Conflict, 409),
+    (ServiceUnavailable, 503),
 ]
 
 _CODE_BY_STATUS = {

@@ -19,6 +19,12 @@ class Clock(Protocol):
         ...
 
 
+class HealthProbe(Protocol):
+    def check(self) -> bool:
+        """Whether the metadata store answers a trivial query; never raises."""
+        ...
+
+
 class PasswordHasher(Protocol):
     def hash(self, password: str) -> str:
         """A salted hash of ``password`` with a deliberately slow algorithm (NFR-4)."""
