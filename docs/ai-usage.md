@@ -18,6 +18,7 @@ This document records where AI was used in phase 1 (requirements) and phase 2 (a
 | 6 | Coherence review after the switch to PostgreSQL search, and resulting changes | All documents in `docs/`, README | List of contradictions and stale rationale; external answer provider enabled by a Global Admin; ADR-0003 and ADR-0006 merged | *To be completed*; see 6.3 |
 | 7 | Pre-implementation review and relaxed NFR targets | Whole repository | List of open points before implementation; relaxed NFR targets; small cleanups | *To be completed*; see 7.3 |
 | 8 | Resolving the design gaps found in 7 | Whole repository | Rules for job lifecycle, timeout, search result contract, answer relevance and upload; ADR-0012; requirement changes | *To be completed*; see 8.3 |
+| 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.4 |
 
 ## 1. Review of the first draft
 
@@ -281,7 +282,51 @@ Now focus on the design gaps
 - Is granting roles by username acceptable, given that it lets a Repo Admin find out whether a username exists?
 - Are the default values (100 candidates per sub-query, 3 recoveries) plausible, and which of them need tuning?
 
-## 9. Lessons learned [Team]
+## 9. Architecture documentation review (phase 2)
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, working directly in the repository.
+
+### 9.1 Prompt
+
+```text
+Review the project doc
+```
+
+Follow-ups: `fix 4 and 5`, then `what should be addressed before implementing ?`, then `Yes, fix them` (the three items to settle before implementing) and `fix the phase 5 items too`.
+
+### 9.2 Result (summary)
+
+- **Review** of `architecture.md` together with the uncommitted sequence diagrams, ERD changes and the enqueue generation in ADR-0007, which were written before this session:
+  - correctness issues: the upload rule for an unknown commit outcome could delete an original under a row that commits later (ADR-0012); step `chunk` could never be recorded once chunking ran inside the Docling child (ADR-0007, ADR-0008); the ERD did not store who changed a system setting (ADR-0010)
+  - inconsistencies: ADR-0001, ADR-0007, ADR-0010 and `architecture.md` cited a README goal that the README no longer stated; ADR-0001 cited risks in `mvp.md` §7 (the plan); search behaviour without the embedding service was undefined; the component diagrams are duplicated in `diagrams/component.md`
+  - smaller points: child errors, unreadable provider setting, answers with an empty scope, sign-in timing, a `System_Ext` call with four arguments, missing download and deactivation sequences, outbox cleanup
+- **Prioritisation:** what blocks implementation (the three correctness issues and the open constraint C-2, which fixes the vector dimension), what blocks a later phase, and what can wait.
+- **Fixes:**
+  - README: the separate-services goal restored in one sentence; ADR-0001 refers to the search risks in `mvp.md` §6
+  - ADR-0012: an unknown commit outcome is decided by the transaction status (`pg_xact_status`); `in progress` keeps the object and returns 503
+  - ADR-0008: the child reports the end of conversion, so the parent records step `chunk`; errors in the child fail with the current step
+  - ERD: `updated_by` on `SYSTEM_SETTING`
+  - ADR-0009, ADR-0010: lexical fallback marked `semantic: false` when the query cannot be embedded; 503 without any model call when the answer-provider setting cannot be read or the connection is missing; "no answer available" for an empty scope
+  - sequence diagrams and `architecture.md` §5 updated to match
+- **Checks:** ID check, markdownlint, Mermaid rendering of the changed diagrams and a relative link check; the changes were merged through pull requests 17 (into `develop`) and 18 (into `main`) after CI passed.
+
+### 9.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| ADR-0012 | `pg_xact_status` after a lost commit; 503 while the outcome is open | Requires PostgreSQL 13 or later; a client that retries after 503 can create a second document |
+| ADR-0008 | Keep step `chunk`, reported by the child | Dropping the step would be simpler; check that the extra message is worth it |
+| ADR-0009 | Lexical fallback instead of 503 when the embedding service fails | Results can silently miss paraphrases if clients ignore `semantic: false`; the field name is provisional |
+| ADR-0010 | 503 instead of the local model when the provider setting cannot be read | Fails safe but makes answers depend on one more lookup |
+| README | One restored sentence on separate services | The ADRs' main rationale now rests on it; check that it states our goal |
+
+### 9.4 [Team assessment]
+
+- Do we accept the choices in 9.3, or do we prefer the alternatives named there?
+- Which of the remaining review findings (duplicated component diagrams, missing sequences, outbox cleanup, sign-in timing) do we fix before implementing?
+- Are the ADRs now ready to be set to `accepted`?
+
+## 10. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?
