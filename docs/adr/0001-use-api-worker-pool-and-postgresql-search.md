@@ -18,7 +18,7 @@ Which overall system structure should the IntelliDoc Platform have?
 * Distributed-system goal of the README: separate services; scalable processing; failures of workers or the answer model do not affect search, upload or download.
 * Documents, chunks, vectors and metadata stay on the company server.
 * Correct permission filtering with immediate effect (REQ-ACL-5, REQ-ACL-6), also for generated answers (REQ-ANS-3).
-* Exact-term ranking (REQ-SRCH-4) and search quality (NFR-3), the biggest project risks (`mvp.md` §7).
+* Exact-term ranking (REQ-SRCH-4) and search quality (NFR-3), the main search risks (`mvp.md` §6).
 * Search latency (NFR-1), processing time (NFR-2) and answer time (NFR-9).
 * Single-command deployment with Docker Compose.
 

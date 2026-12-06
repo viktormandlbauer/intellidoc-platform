@@ -47,7 +47,14 @@ Rules:
   2. put the temporary file into the object store under a key derived from the document ID;
   3. in one transaction, insert the document row (`pending`, name, size, checksum, uploader, timestamp) and its outbox row;
   4. delete the temporary file, also on every error path.
-* **Failure after step 2:** if the transaction fails, the API deletes the object as far as possible and responds with an error in the JSON format.
+* **Failure after step 2:** if the transaction is known to be rolled back (an error before the commit, or a commit that the database rejected), the API deletes the object as far as possible and responds with an error in the JSON format.
+* **Unknown commit outcome:** if the connection is lost while committing, the transaction may have been committed, or may still commit later, so the object is not deleted yet.
+  A check whether the document row exists is not enough: the server can finish the commit after such a check has found no row, and deleting the object then leaves a document row without its original.
+  Therefore the upload transaction reads its own transaction ID (`pg_current_xact_id()`) before `COMMIT`, and after a lost connection the API asks on a new connection for that transaction's status (`pg_xact_status`):
+  * `committed`: the upload succeeded; the API responds 201.
+  * `aborted`: the API deletes the object as far as possible and responds with an error in the JSON format.
+  * `in progress`, or the check fails: the API keeps the object and responds 503.
+    The upload may still turn out to be committed; a client that retries creates a second, independent document, which REQ-DOC-8 allows.
   An object that is left behind is not referenced by any document row and cannot be reached through the API; removing such objects belongs to the later purge of inactive data (`mvp.md` §5).
 * **Name:** the client's file name is stored as metadata only, with path components removed and its length limited; it is never part of the storage key.
   A download sends it in the `Content-Disposition` header, encoded for non-ASCII characters.
@@ -71,6 +78,8 @@ Rules:
 * Test: a chunked upload without `Content-Length` that exceeds the limit returns 413 in the JSON format and creates neither an object nor a document row.
 * Test: a password-protected PDF returns 415.
 * Test: if the database transaction fails after the object was stored, no document row exists and the response uses the JSON error format.
+* Test: if the commit succeeds but its outcome is reported as unknown, the object is kept and the API responds 201 with the document ID.
+* Test: if the transaction status after a lost connection is `in progress`, the object is kept and the API responds 503; if it is `aborted`, the object is deleted.
 * Test: no temporary file remains after successful, rejected and failed uploads.
 
 ## Pros and Cons of the Options

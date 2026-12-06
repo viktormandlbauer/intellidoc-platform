@@ -38,19 +38,22 @@ Details:
   A relay publishes outbox rows to RabbitMQ with publisher confirms and marks them published.
   The relay runs in every API instance and claims rows with `SELECT … FOR UPDATE SKIP LOCKED`, so instances do not publish the same row concurrently; a crash between publishing and marking produces a duplicate message, which the claim below absorbs.
   Retry (`failed → pending`, REQ-ING-6) and recovery (`processing → pending`) also write an outbox row in the same transaction as the status change.
-* **Queue:** one durable quorum queue `document.process` with persistent messages `{document_id}`.
+* **Enqueue generation:** the document row carries an `enqueue_generation`, which upload sets to 1 and which retry and recovery increment in the same transaction as their outbox row.
+  An outbox row is identified by document ID and generation, and its message carries both.
+  A message is current only while its generation equals the document's; older messages are dropped by the claim and ignored by the dead-letter consumer, so a stale message can neither start nor fail a document that was enqueued again.
+* **Queue:** one durable quorum queue `document.process` with persistent messages `{document_id, enqueue_generation}`.
   Its delivery limit (configurable) dead-letters a message that is redelivered too often without acknowledgement, e.g. because the worker crashes before it claims the document.
-  A dead-letter consumer in the worker sets such a document to `failed` with step `deliver`, if it is still `pending` (REQ-ING-2).
+  A dead-letter consumer in the worker sets such a document to `failed` with step `deliver`, if it is still `pending` and the message's generation is current (REQ-ING-2).
 * **Delivery guarantee:** at least once; every step below is safe to repeat.
-* **Claim:** the worker claims a document with one conditional update that sets status `processing`, increments `processing_attempt`, sets `processing_started_at` and the current step `extract`, and succeeds only if the document and its repository are active and the status is `pending`.
-  If no row is updated – another worker holds the document, it is already finished, or it is inactive – the message is acknowledged and dropped.
+* **Claim:** the worker claims a document with one conditional update that sets status `processing`, increments `processing_attempt`, sets `processing_started_at` and the current step `extract`, and succeeds only if the document and its repository are active, the status is `pending` and the message's generation is current.
+  If no row is updated – another worker holds the document, it is already finished, it is inactive, or the message is from an older generation – the message is acknowledged and dropped.
   A message redelivered after a worker crash therefore finds `processing` and is dropped; the document is recovered by the sweep, so the claim needs no transition other than `pending → processing`.
 * **Deadline:** the processing timeout of REQ-ING-3 is one deadline per document, counted from `processing_started_at` and covering all steps ([ADR-0008](0008-process-documents-with-docling-in-isolated-child-process.md)).
   The pipeline runner records the current step (`extract`, `chunk`, `embed`, `index`) in the document row when the step starts, so a failure or interruption always has a step.
 * **Fencing:** every later write of the worker (current step, chunks, status `indexed` or `failed`) is conditional on status `processing` and on `processing_attempt` still being the claimed number; writes of a stale worker change nothing.
 * **Acknowledgement:** prefetch 1; the message is acknowledged after the final status is committed, or when it is dropped.
   The broker's consumer timeout is set above the processing timeout.
-* **Recovery sweep:** at worker startup and periodically (interval configurable, well below the processing timeout), documents in `processing` whose lease (`processing_started_at` + timeout + a small margin) has expired are set back to `pending` with a new outbox row, and their `recovery_count` is incremented, in one transaction (NFR-7).
+* **Recovery sweep:** at worker startup and periodically (interval configurable, well below the processing timeout), documents in `processing` whose lease (`processing_started_at` + timeout + a small margin) has expired are set back to `pending` with the next enqueue generation and a new outbox row, and their `recovery_count` is incremented, in one transaction (NFR-7).
   When `recovery_count` reaches a configurable maximum (default 3), the document is set to `failed` instead, with the recorded step and the message "processing interrupted repeatedly", so a document that crashes the worker every time cannot loop forever.
   Upload and retry start with `recovery_count` 0; `processing_attempt` is never reset, because it is the fencing number.
   Sweeps in several workers may overlap; each reset is a conditional update and happens once.
@@ -77,6 +80,7 @@ Details:
 * Test: a stub parser that crashes the worker on every attempt leaves the document `failed` after the maximum number of recoveries, with the recorded step.
 * Test: a document deactivated while it is processed never becomes searchable, and its message is acknowledged.
 * Test: a message that reaches the delivery limit before any claim sets its `pending` document to `failed` with step `deliver`.
+* Test: a dead-lettered or redelivered message of an older generation leaves a document that was enqueued again unchanged, and the message of the current generation processes it.
 
 ## Pros and Cons of the Options
 

@@ -44,12 +44,14 @@ Details:
 
 * The worker's pipeline runner starts a child process (spawn) that loads Docling and its models once and then converts documents one at a time.
 * The processing timeout (REQ-ING-3) is one deadline per document for all steps ([ADR-0007](0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)).
-  The parent waits for the child at most until this deadline; on expiry it kills the child, sets status `failed` with step `extract` and message "timeout", and starts a new child.
+  The parent waits for the child at most until this deadline; on expiry it kills the child, sets status `failed` with the current step (`extract` or `chunk`) and message "timeout", and starts a new child.
   The later steps get the remaining time as their own limit (request timeout for `embed`, statement timeout for `index`) and fail with their own step name.
 * The child is also restarted after a configurable number of documents, to contain memory leaks.
-* The parent polls the child's resident memory and kills it above a configurable limit, with status `failed`, step `extract` and message "memory limit".
+* The parent polls the child's resident memory and kills it above a configurable limit, with status `failed`, the current step and message "memory limit".
   An address-space limit (`RLIMIT_AS`) is not used, because the machine-learning runtimes reserve far more virtual memory than they use; the container's memory limit remains the backstop.
-* The child returns chunks with text, page numbers and headings; embedding and indexing run in the parent (steps `embed` and `index`).
+* The child converts the document (step `extract`), then chunks it (step `chunk`), and returns chunks with text, page numbers and headings; embedding and indexing run in the parent (steps `embed` and `index`).
+  When conversion is done, the child sends a progress message to the parent, and the parent records step `chunk` with a fenced write ([ADR-0007](0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)); the deadline keeps running.
+* An error in the child (an exception or an exit without result) sets status `failed` with the current step and the error message, and the parent starts a new child if the old one exited.
 * The failed step (`extract`, `chunk`, `embed`, `index`) and the error message are stored with the document (REQ-ING-3).
 * The OCR engine used by Docling (e.g. EasyOCR, Tesseract or RapidOCR, languages German and English) is selected during MVP implementation based on NFR-2 and AC-5.5.
 
@@ -66,6 +68,7 @@ Details:
 
 * Test with a PDF that makes the parser hang (or a stub child that sleeps): the document becomes `failed` with step `extract` within timeout plus a small margin, and the worker processes the next document.
 * Test with a stub child that allocates memory beyond the limit: the document becomes `failed` with step `extract`, and the worker processes the next document.
+* Test with a stub child that reports the end of conversion and then sleeps: the document becomes `failed` with step `chunk` and message "timeout".
 * AC-5.5 (word on the first page of a scanned PDF is found) runs in CI with a small scanned sample.
 * NFR-2 timed run with the deployment configuration and results documented.
 * The deployment runs with outbound internet blocked.
