@@ -38,6 +38,8 @@ Details:
   A relay publishes outbox rows to RabbitMQ with publisher confirms and marks them published.
   The relay runs in every API instance and claims rows with `SELECT … FOR UPDATE SKIP LOCKED`, so instances do not publish the same row concurrently; a crash between publishing and marking produces a duplicate message, which the claim below absorbs.
   Retry (`failed → pending`, REQ-ING-6) and recovery (`processing → pending`) also write an outbox row in the same transaction as the status change.
+  The relay also deletes published rows whose `published_at` is older than a retention period (configurable, default 7 days), in batches with `SKIP LOCKED`; unpublished rows are never deleted.
+  Deleting a row loses nothing: the current generation is stored on the document row, and the retained rows only help to diagnose recent deliveries.
 * **Enqueue generation:** the document row carries an `enqueue_generation`, which upload sets to 1 and which retry and recovery increment in the same transaction as their outbox row.
   An outbox row is identified by document ID and generation, and its message carries both.
   A message is current only while its generation equals the document's; older messages are dropped by the claim and ignored by the dead-letter consumer, so a stale message can neither start nor fail a document that was enqueued again.
@@ -74,6 +76,7 @@ Details:
 ### Confirmation
 
 * Test: the API is killed after commit but before publishing; after restart the document is processed.
+* Test: the relay deletes published outbox rows older than the retention period and keeps newer and unpublished rows.
 * Test: a worker is killed during processing; the document reaches `indexed` or `failed` after restart (NFR-7).
 * Test: the same job is delivered twice; the document has exactly one set of chunks (REQ-ING-4).
 * Status transitions outside REQ-ING-2 are rejected by the domain model (unit test).

@@ -184,7 +184,7 @@ C4Component
 
 ### 4.3 Runtime flows
 
-The [sequence diagrams](../diagrams/sequence.md) show the order of calls for sign-in, authenticated requests, upload, outbox relay, processing, recovery, search and generated answers.
+The [sequence diagrams](../diagrams/sequence.md) show the order of calls for sign-in, authenticated requests, upload, outbox relay, processing, recovery, search, generated answers, download and document deactivation.
 
 ## 5. How the key requirements are met
 
