@@ -33,6 +33,30 @@ def test_ac_1_3_create_user_with_invalid_body_and_no_token_returns_401(api: Api)
     assert response.status_code == 401
 
 
+@pytest.mark.parametrize("authorization", [None, "Bearer not-a-token"])
+def test_ac_1_3_create_user_with_malformed_json_and_no_valid_token_returns_401(
+    api: Api, authorization: str | None
+) -> None:
+    headers = {"Content-Type": "application/json"}
+    if authorization:
+        headers["Authorization"] = authorization
+
+    response = api.client.post("/users", content=b"{not json", headers=headers)
+
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    _assert_error(response.json(), "unauthenticated")
+
+
+def test_malformed_json_with_valid_token_returns_422(api: Api) -> None:
+    headers = {"Content-Type": "application/json", **api.headers("carol")}
+
+    response = api.client.post("/users", content=b"{not json", headers=headers)
+
+    assert response.status_code == 422
+    _assert_error(response.json(), "validation_error")
+
+
 def test_ac_2_1_created_user_can_log_in(api: Api) -> None:
     response = api.client.post(
         "/users",

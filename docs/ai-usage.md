@@ -360,16 +360,16 @@ Before writing code the AI asked us four questions; we chose Python 3.13, UUID p
 | Global Admin invariant | A PostgreSQL advisory lock serializes every change that could remove a Global Admin and the bootstrap | Simple, but every deactivation takes the same lock |
 | Bootstrap | Runs only if no *active* Global Admin exists; fails the migration job if none exists and no credentials are set | REQ-USR-1 says "if none exists" without saying active |
 | Libraries | SQLAlchemy Core (no ORM), psycopg 3, argon2-cffi with its default parameters, PyJWT, pydantic-settings | Conventions, but the Argon2 parameters affect login time and security |
-| Edge case | A request without a token whose body is not valid JSON gets 422 instead of 401 | FastAPI parses the body before the authentication dependency runs; REQ-AUT-2 says every request |
 | Phase 3 part of AC-2.3 | "D1 remains listed with bob as uploader" is not tested yet | Needs documents; the tests say so |
 
 ### 10.4 Follow-up: team decisions on the pull request
 
-Prompt: `Add a version prefix. Password length is 12-256. usernames in ASCII only is fine. Add test to the database in the healthcheck`
+Prompts: `Add a version prefix. Password length is 12-256. usernames in ASCII only is fine. Add test to the database in the healthcheck`, then a question about a known edge case (a request without a token whose body is not valid JSON got 422 instead of 401) and `Yes, fix it`.
 
 - All API routes moved under `/api/v1`; `/openapi.json` and `/docs` stay at the root.
 - Confirmed by the team: passwords have 12 to 256 characters, usernames are ASCII only.
 - `GET /api/v1/health` runs `SELECT 1` through a new `HealthProbe` port and returns 503 `service_unavailable` if the database cannot be reached; database connections time out after 3 seconds, so the check fails fast.
+- A request whose body is not valid JSON is now authenticated in the validation error handler first, so it gets 401 without a valid token and 422 only with one; this relies on every route with a JSON body requiring authentication.
 
 ### 10.5 [Team assessment]
 

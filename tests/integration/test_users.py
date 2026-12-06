@@ -78,6 +78,17 @@ def test_ac_1_3_create_user_without_token_returns_401(client: httpx2.Client) -> 
     assert response.json()["code"] == "unauthenticated"
 
 
+def test_ac_1_3_create_user_with_malformed_json_and_no_token_returns_401(
+    client: httpx2.Client,
+) -> None:
+    response = client.post(
+        "/users", content=b"{not json", headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthenticated"
+
+
 def test_ac_2_1_created_user_can_log_in(client: httpx2.Client, admin: dict[str, str]) -> None:
     user_id, username = _create_user(client, admin)
 

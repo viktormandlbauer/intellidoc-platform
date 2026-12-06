@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
+from starlette.concurrency import run_in_threadpool
 
 from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
 from intellidoc_platform.application.auth import Login
@@ -43,3 +44,13 @@ def get_principal(services: Services, token: Annotated[str | None, Depends(_bear
 
 
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
+
+
+async def ensure_authenticated(request: Request) -> None:
+    """Raise ``AuthenticationFailed`` unless the request carries a valid credential.
+
+    For error paths that run before the route's dependencies, so the authentication dependency
+    has not run yet.
+    """
+    token = await _bearer(request)
+    await run_in_threadpool(get_principal, get_services(request), token)

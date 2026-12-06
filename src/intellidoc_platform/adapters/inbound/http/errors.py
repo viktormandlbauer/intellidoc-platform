@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException
 
+from intellidoc_platform.adapters.inbound.http.dependencies import ensure_authenticated
 from intellidoc_platform.domain.errors import (
     AuthenticationFailed,
     Conflict,
@@ -100,8 +101,18 @@ async def _http_error(_: Request, error: Exception) -> JSONResponse:
     return error_response(status, code, message)
 
 
-async def _validation_error(_: Request, error: Exception) -> JSONResponse:
+async def _validation_error(request: Request, error: Exception) -> JSONResponse:
     assert isinstance(error, RequestValidationError)  # noqa: S101  # registered for it only
+    if any(item.get("type") == "json_invalid" for item in error.errors()):
+        # FastAPI decodes a JSON body before it runs the route's dependencies, so for a body that
+        # is not valid JSON the authentication dependency never ran. Authenticate here, so such a
+        # request without a valid credential also gets 401 (REQ-AUT-2). This assumes every route
+        # with a JSON body requires authentication (login takes a form, health has no body);
+        # a public route with a JSON body would need an exception here.
+        try:
+            await ensure_authenticated(request)
+        except AuthenticationFailed as auth_error:
+            return error_response(status_for(auth_error), auth_error.code, auth_error.message)
     details = [
         ErrorDetail(location=list(item.get("loc", ())), message=str(item.get("msg", "")))
         for item in error.errors()
