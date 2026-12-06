@@ -52,6 +52,8 @@ Rules:
   A retrieved passage counts as relevant only if it contains an exact-term match ([ADR-0009](0009-use-postgresql-with-pgvector-as-search-index.md)) or its cosine similarity reaches a configurable answer threshold, which is at least the minimum similarity of search and is tuned with the answerable and unanswerable questions of the evaluation set (NFR-3).
   A match of the language full-text sub-query alone does not count, because common words match many passages.
   Only relevant passages are sent to the model; if there is none, the API states that no answer is available and does not call the model (REQ-ANS-4, AC-13.5, AC-13.7).
+  The same holds when the Principal's scope is empty: the API responds that no answer is available, without retrieval or a model call.
+  If the question cannot be embedded, retrieval runs without vectors as in search ([ADR-0009](0009-use-postgresql-with-pgvector-as-search-index.md)); only passages with an exact-term match can then be relevant, and the response is marked `semantic: false`.
 * **Prompt and sources:** at most k passages within a token budget, numbered `[1]…[k]`; the model is instructed to answer only from them and cite `[n]`.
   The response contains a source reference (document ID and name, repository ID and name, page) for every passage sent to the model, marks the cited ones and drops markers that refer to no passage.
 * **One interface, one protocol:** the `AnswerModel` interface has one implementation for the OpenAI-compatible chat completions API, used for both the local model and the external provider.
@@ -62,7 +64,8 @@ Rules:
   Only a Global Admin can change it (REQ-ANS-5); other Principals get 403, and enabling without a configured connection returns 409.
   Every change stores who made it and when, and is logged as a security-relevant event.
 * **Effect per request:** the answer use case reads the setting on every request, without a cache, so a change takes effect with the next answer request, like the permission scope in [ADR-0005](0005-filter-search-by-repository-at-query-time.md).
-  If the setting cannot be read, nothing is sent to the external provider (fail closed).
+  If the setting cannot be read, the API responds 503 and calls no model: it sends nothing to the external provider (fail closed) and does not switch to the local model on its own, because the operator may have left it out.
+  The same holds if the setting is `external` but the operator has since removed the provider connection; the API never switches providers on its own.
   The health/info endpoint shows the active provider.
 * **Local container:** the local answer model service is part of the default deployment.
   An operator who uses only the external provider may leave it out; while the setting is `local`, answers then return 503.
@@ -89,7 +92,7 @@ Rules:
 
 * AC-13.1 to AC-13.5 and AC-13.7 run as automated tests; for AC-13.3 a recording model adapter asserts that no passage outside the Principal's scope was sent.
 * The default configuration runs with outbound internet blocked.
-* Automated tests for REQ-ANS-5: the setting is `local` after installation; a Principal who is not a Global Admin gets 403; enabling without a configured connection returns 409; after a Global Admin disables the external provider, the next answer request sends nothing to it (recording adapter); the API key never appears in responses or logs.
+* Automated tests for REQ-ANS-5: the setting is `local` after installation; a Principal who is not a Global Admin gets 403; enabling without a configured connection returns 409; after a Global Admin disables the external provider, the next answer request sends nothing to it (recording adapter); if the setting cannot be read, or is `external` without a configured connection, the answer request returns 503 and no model is called; the API key never appears in responses or logs.
 * Evaluate candidate local models on the MVP question set for source correctness and answer time (NFR-9) with and without a worker processing. Use the results to select the default model.
 * The `AnswerModel` contract test suite runs against the local server and every supported provider.
 
@@ -119,7 +122,7 @@ Rules:
 ### Configuration flag set by the operator
 
 * Good, because it is the simplest option: no endpoint and no stored state.
-* Bad, because the decision lies with whoever edits the deployment rather than with the Global Admin who is responsible for the system's data (README target group).
+* Bad, because the decision lies with whoever edits the deployment rather than with the Global Admin who is responsible for the system's data (README, roles).
 * Bad, because changing it, including switching it off in an emergency, needs a restart.
 
 ### Setting changed by a Global Admin, connection configured by the operator

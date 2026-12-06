@@ -116,26 +116,27 @@ C4Component
 
   ContainerQueue(mq, "Job queue", "RabbitMQ", "")
   Container_Boundary(worker, "Processing worker") {
-    Component(consumer, "Job consumer", "AMQP client", "Prefetch 1, conditional claim; ack after final status or drop")
+    Component(consumer, "Job consumer", "AMQP client", "Prefetch 1, conditional claim (pending, current generation); ack after final status or drop")
     Component(runner, "Pipeline runner", "Python", "One deadline for all steps (REQ-ING-3), records current step, fenced writes")
     Component(extract, "Extractor", "Docling in child process", "Text layer + OCR per page, layout")
-    Component(chunker, "Chunker", "Docling", "Chunks with page reference")
+    Component(chunker, "Chunker", "Docling in the same child process", "Chunks with page reference and headings")
     Component(indexer, "Indexer", "Python, SQL", "One transaction: lock doc, check active and attempt, replace chunks, set indexed")
-    Component(sweep, "Recovery sweep", "Python, SQL", "Startup and periodic: expired lease → pending, or failed after repeated interruptions")
-    Component(dlq, "Dead-letter consumer", "AMQP client", "Undeliverable job → failed, step deliver")
+    Component(sweep, "Recovery sweep", "Python, SQL", "Startup and periodic: expired lease → pending with next generation, or failed after repeated interruptions")
+    Component(dlq, "Dead-letter consumer", "AMQP client", "Undeliverable job of the current generation → failed, step deliver")
   }
   Container(embed, "Embedding service", "HTTP", "")
   ContainerDb(pg, "PostgreSQL", "pgvector", "")
   ContainerDb(s3, "RustFS", "", "")
 
-  Rel(mq, consumer, "Job(document_id)", "AMQP")
+  Rel(mq, consumer, "Job(document_id, enqueue_generation)", "AMQP")
   Rel(consumer, runner, "Runs")
   Rel(runner, pg, "pending → processing → indexed | failed", "SQL")
-  Rel(runner, extract, "1. extract")
+  Rel(runner, extract, "1. extract and chunk, until the deadline")
   Rel(extract, s3, "Reads original", "S3")
-  Rel(runner, chunker, "2. chunk")
-  Rel(runner, embed, "3. embed", "HTTP")
-  Rel(runner, indexer, "4. index")
+  Rel(extract, chunker, "Converted document")
+  Rel(chunker, runner, "Chunks (text, page, headings)")
+  Rel(runner, embed, "2. embed", "HTTP")
+  Rel(runner, indexer, "3. index")
   Rel(indexer, pg, "Batch insert", "SQL")
   Rel(sweep, pg, "Reset or fail, outbox row", "SQL")
   Rel(mq, dlq, "Dead-lettered job", "AMQP")
@@ -181,6 +182,10 @@ C4Component
   UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
+### 4.3 Runtime flows
+
+The [sequence diagrams](../diagrams/sequence.md) show the order of calls for sign-in, authenticated requests, upload, outbox relay, processing, recovery, search and generated answers.
+
 ## 5. How the key requirements are met
 
 | Concern | Mechanism | Details |
@@ -196,7 +201,7 @@ C4Component
 | Sources, no answer without evidence, answer time (REQ-ANS-2, -4, NFR-9) | Numbered passages are mapped back to sources; only passages with an exact-term match or a cosine similarity above the answer threshold are relevant, and without one the model is not called; prompt size, output, time and concurrency are bounded. | [ADR-0010](adr/0010-generate-answers-locally-with-opt-in-external-provider.md) |
 | Data stays on the company server (REQ-ANS-5) | Everything runs locally by default. An external provider for answers is used only while a Global Admin has enabled it for the whole system, receives only the question and selected passages, and the setting is read on every request, so disabling takes effect immediately. | [ADR-0010](adr/0010-generate-answers-locally-with-opt-in-external-provider.md) |
 | Untrusted document text | The answer model has no tools and sees only passages the Principal may read, so injected text can at worst distort the answer. | [ADR-0010](adr/0010-generate-answers-locally-with-opt-in-external-provider.md) |
-| Scaling and fault isolation | Workers scale separately from the API. Search needs the embedding service for query vectors. | [ADR-0001](adr/0001-use-api-worker-pool-and-postgresql-search.md) |
+| Scaling and fault isolation | Workers scale separately from the API. If the embedding service is down or too slow, search and answers fall back to lexical and exact-term matching and mark the response `semantic: false`; if the answer model is unavailable, only answers fail (503). | [ADR-0001](adr/0001-use-api-worker-pool-and-postgresql-search.md), [ADR-0009](adr/0009-use-postgresql-with-pgvector-as-search-index.md) |
 
 ## 6. Trade-offs
 

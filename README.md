@@ -6,6 +6,7 @@ Search and answers use the reader's current repository permissions.
 
 Teams upload PDFs and track their processing status.
 A pool of workers extracts and indexes content in the background.
+Upload, processing, embedding and answer generation run as separate services, so processing capacity grows by adding workers, and a failing or overloaded worker or answer model does not take down search, upload or download.
 Models run locally by default. An optional external answer provider requires a Global Admin to enable it.
 
 | Role | Main tasks |
@@ -22,7 +23,7 @@ Models run locally by default. An optional external answer provider requires a G
 | [MVP](docs/mvp.md) | Scope, demo, and implementation plan |
 | [Requirements](docs/requirements.md) | User stories, acceptance criteria, and performance targets |
 | [Architecture](docs/architecture.md) | System context, containers, and design trade-offs |
-| [Diagrams](diagrams/use-case.md) | MVP use cases. See also the [components](diagrams/component.md) and [ERD](diagrams/erd.md). |
+| [Diagrams](diagrams/use-case.md) | MVP use cases. See also the [components](diagrams/component.md), [sequences](diagrams/sequence.md) and [ERD](diagrams/erd.md). |
 | [Architecture decisions](docs/adr/README.md) | Decisions and alternatives |
 | [Contributing](CONTRIBUTING.md) | Repository layout, tooling, and conventions |
 | [AI usage](docs/ai-usage.md) | Prompts, results, and team review |

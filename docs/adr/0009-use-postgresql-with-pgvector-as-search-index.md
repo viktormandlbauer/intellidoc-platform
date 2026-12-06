@@ -44,6 +44,10 @@ Rules:
 * **Hybrid query:** one SQL statement with three sub-queries – language full-text (`ts_rank_cd`), exact terms (`simple` vector and trigram match, boosted) and vector similarity – each returning at most a configurable number of candidate chunks (default 100).
   Vector candidates below a configurable minimum cosine similarity are dropped, so a query that matches nothing returns no hits instead of the nearest neighbours of everything.
   The candidates are fused with Reciprocal Rank Fusion.
+* **Without a query vector:** the API embeds the query with a short configurable timeout, well below the NFR-1 target.
+  If the embedding service fails or times out, the statement runs without the vector sub-query, and the response marks the result as lexical only (`semantic: false`), because paraphrase matches (AC-7.2) may be missing.
+  Exact-term ranking (REQ-SRCH-4), the permission filter and the status filter do not depend on vectors and are unchanged.
+  Search therefore keeps working when the embedding service is down or overloaded by the workers' batch embedding, in line with the fault-isolation goal of [ADR-0001](0001-use-api-worker-pool-and-postgresql-search.md).
 * **Result list (REQ-SRCH-3):** the fused chunks are collapsed to one hit per document, ranked by its best chunk, which also provides page and excerpt.
   The total hit count is the number of documents in this list; because each sub-query is capped, it is the number of hits the system returns, not the number of all documents that mention a term.
 * **Passages for answers:** a second operation returns the top k fused chunks without collapsing them, because several passages of one document can be relevant, with their full text and their match signals (exact-term match, cosine similarity) for the relevance rule of [ADR-0010](0010-generate-answers-locally-with-opt-in-external-provider.md).
@@ -65,6 +69,7 @@ Rules:
 * Bad, because search competes with ingestion writes on the same database; if NFR-1 is missed under load, batch inserts or a read replica for search are needed.
 * Neutral, because the language of a document must be detected during processing to choose the text-search configuration; the detection library is a convention in [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
 * Neutral, because capped candidate lists make the total hit count a property of the returned list rather than of the corpus.
+* Neutral, because without the embedding service search falls back to lexical matching; results stay permission-safe but can miss paraphrases, which the response states.
 
 ### Confirmation
 
@@ -74,6 +79,7 @@ Rules:
 * Test: a German query term is found in a German document and an English query term in an English document, without query language detection.
 * AC-7.5 and AC-9.1 run as automated tests; a race test checks that deactivation during the final indexing step leaves the document not searchable.
 * The NFR-1 load test, including its documented run while a worker is indexing.
+* Test: with the embedding service stopped, a search for "2024-117" still returns D1 (AC-7.1), the response is marked `semantic: false`, and dave still gets no hit from R1 (AC-8.1).
 
 ## Pros and Cons of the Options
 
