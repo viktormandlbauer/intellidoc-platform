@@ -1,0 +1,41 @@
+import os
+from collections.abc import Iterator
+
+import pytest
+from sqlalchemy import Engine, text
+
+from intellidoc_platform.adapters.outbound.postgres import migrations_runner
+from intellidoc_platform.adapters.outbound.postgres.unit_of_work import create_database_engine
+
+
+@pytest.fixture(scope="session")
+def postgres_url() -> str:
+    """URL of a throwaway test database; its schema is dropped and recreated.
+
+    Tests that need it are skipped if INTELLIDOC_TEST_DATABASE_URL is unset, except in CI, where
+    skipping would hide that the real adapter was never tested.
+    """
+    url = os.environ.get("INTELLIDOC_TEST_DATABASE_URL")
+    if not url:
+        if os.environ.get("CI"):
+            pytest.fail("INTELLIDOC_TEST_DATABASE_URL must be set in CI")
+        pytest.skip("INTELLIDOC_TEST_DATABASE_URL is not set")
+    return url
+
+
+@pytest.fixture(scope="session")
+def postgres_engine(postgres_url: str) -> Iterator[Engine]:
+    engine = create_database_engine(postgres_url)
+    with engine.begin() as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
+    migrations_runner.upgrade(postgres_url)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def clean_postgres(postgres_engine: Engine) -> Engine:
+    with postgres_engine.begin() as connection:
+        connection.execute(text("TRUNCATE users"))
+    return postgres_engine

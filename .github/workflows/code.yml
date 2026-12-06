@@ -1,0 +1,69 @@
+# Checks the code: linting, formatting, types, the dependency rule and the tests (CONTRIBUTING.md).
+name: Code
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint, type-check, unit and contract tests
+    runs-on: ubuntu-latest
+    # Database for the PostgreSQL contract tests; test data only.
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_DB: intellidoc_test
+          POSTGRES_USER: intellidoc
+          POSTGRES_PASSWORD: intellidoc-test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U intellidoc -d intellidoc_test"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      INTELLIDOC_TEST_DATABASE_URL: postgresql+psycopg://intellidoc:intellidoc-test@127.0.0.1:5433/intellidoc_test
+    steps:
+      - uses: actions/checkout@v7
+      # Third-party action pinned to a commit (CodeQL); bump the hash and the comment together.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+      - run: uv run lint-imports
+      - run: uv run pytest tests/unit tests/contract
+
+  integration:
+    name: Integration tests against the compose stack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Write a throwaway .env with random secrets
+        run: |
+          cp .env.example .env
+          sed -i \
+            -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" \
+            -e "s/^INTELLIDOC_JWT_SECRET=.*/INTELLIDOC_JWT_SECRET=$(openssl rand -hex 32)/" \
+            -e "s/^INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME=.*/INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME=ci-admin/" \
+            -e "s/^INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD=.*/INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD=$(openssl rand -hex 16)/" \
+            .env
+      - run: docker compose up --build --detach --wait
+      - run: uv run pytest tests/integration
+      - name: Show service logs
+        if: failure()
+        run: docker compose logs
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes

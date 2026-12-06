@@ -5,7 +5,8 @@ What the system does and why is in the [README](README.md) and [`docs/`](docs/).
 The conventions here are easy to change: change them in the same pull request that needs the change.
 Anything hard to reverse is recorded as an architectural decision in `docs/adr/` instead.
 
-> **Status:** there is no code yet. The layout and tooling below are the target for the phase 2 skeleton ([`mvp.md`](docs/mvp.md) §7); commands marked *planned* work once the skeleton exists.
+> **Status:** the phase 2 skeleton ([`mvp.md`](docs/mvp.md) §7) exists: PostgreSQL, the migration job and the API with login and user management.
+> Folders and services of later phases are listed below but do not exist yet.
 
 ## Repository layout
 
@@ -14,6 +15,7 @@ README.md, CONTRIBUTING.md
 pyproject.toml, uv.lock        one Python package for the API and the worker
 compose.yaml                   the services of architecture.md §3
 .env.example                   every configuration variable, with comments
+alembic.ini                    Alembic CLI configuration for creating new migrations
 docker/                        Dockerfiles (API/worker, embedding service, answer model), reverse proxy config
 src/intellidoc_platform/       application code, see below
 tests/
@@ -44,13 +46,18 @@ src/intellidoc_platform/
       embedding/   Embedder (HTTP client to the embedding service)
       answer/      AnswerModel (OpenAI-compatible chat completions)
       parsing/     DocumentParser (Docling in a child process)
-      auth/        Authenticator, PasswordHasher, ApiKeyHasher
+      auth/        Authenticator, TokenIssuer, PasswordHasher, ApiKeyHasher
+      system/      Clock
+      memory/      in-memory adapters for unit and contract tests
   bootstrap/       composition root per process (api, worker, migration job), reads configuration
 ```
 
+Database migrations are Alembic revisions in `adapters/outbound/postgres/migrations/versions/`.
+The one-shot migration job (`python -m intellidoc_platform.bootstrap.migrate`) applies them and then bootstraps the first Global Admin.
+
 **Dependency rule:** `domain` imports nothing from `application` or `adapters`; `application` imports only `domain`; adapters are wired to ports only in `bootstrap`.
 Neither `domain` nor `application` imports FastAPI, SQLAlchemy, AMQP, S3 or Docling libraries.
-import-linter enforces this in CI.
+import-linter enforces this in CI; the contracts are in `pyproject.toml` and list each forbidden library, so add a new infrastructure library there when you add it.
 
 Test corpus PDFs are not committed while their source is still open; `evaluation/` holds a manifest and a script that downloads them.
 
@@ -58,26 +65,29 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 
 | Purpose | Tool |
 |---|---|
-| Python version | a current Python 3 release supported by Docling and PyTorch; pinned in `pyproject.toml` with the skeleton |
+| Python version | 3.13 (`requires-python` in `pyproject.toml`, `.python-version`, the image in `docker/app.Dockerfile`) |
 | Dependencies and virtual environment | uv (`pyproject.toml`, `uv.lock` committed) |
 | Linting and formatting | ruff |
 | Static type checking | mypy in strict mode for `src/` |
 | Tests | pytest |
+| Database migrations | Alembic |
 | Dependency rule | import-linter |
 | Markdown | markdownlint-cli2 ([`.markdownlint-cli2.yaml`](.markdownlint-cli2.yaml)), lychee for links |
 | Requirement and ADR IDs | [`scripts/check_ids.py`](scripts/check_ids.py) |
 
-## Local setup *(planned)*
+## Local setup
 
 ```sh
 uv sync                    # install dependencies
-cp .env.example .env       # set at least the bootstrap credentials of the first Global Admin
-docker compose up          # start the full stack
+cp .env.example .env       # set the values marked "required", including the bootstrap credentials
+docker compose up --build  # start the stack; the API is at http://localhost:8000/api/v1
 ```
+
+Swagger UI is at `/docs`: use "Authorize" with the bootstrap credentials to call the protected endpoints.
 
 ## Checks before pushing
 
-Code *(planned)*:
+Code:
 
 ```sh
 uv run ruff check . && uv run ruff format --check .
@@ -87,6 +97,9 @@ uv run pytest tests/unit tests/contract
 uv run pytest tests/integration      # needs the running stack
 ```
 
+The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set (always in CI).
+`docker compose --profile test up -d postgres-test` starts a throwaway database for them; its URL is in `.env.example`.
+
 Documentation:
 
 ```sh
@@ -94,7 +107,7 @@ python3 scripts/check_ids.py
 npx markdownlint-cli2
 ```
 
-CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, a code workflow added with the skeleton, and [`codeql.yml`](.github/workflows/codeql.yml) for security scanning.
+CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, [`code.yml`](.github/workflows/code.yml) for code (including the integration tests against the compose stack), and [`codeql.yml`](.github/workflows/codeql.yml) for security scanning.
 
 ## Code conventions
 
@@ -103,7 +116,8 @@ CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentat
 - **Configuration** comes only from environment variables, so the deployment stays portable to an orchestrator; every variable is documented in `.env.example` with its default.
 - **Secrets** (signing secret, bootstrap password, the external answer provider's API key) are never committed, logged, stored in the database or returned by the API.
 - **Logging:** no passwords, tokens, API keys or document text in logs.
-- **Errors:** every error response uses the one JSON error format with code and message.
+- **API paths:** every route is under `/api/v1` (`API_PREFIX` in `adapters/inbound/http/paths.py`); an incompatible change to the API gets a new prefix. `/openapi.json` and `/docs` stay at the root.
+- **Errors:** every error response uses the one JSON error format with code and message (`ErrorResponse` in `adapters/inbound/http/errors.py`); document each error status of a route with `error_responses(...)` so it appears in the OpenAPI specification.
   An operation the Principal's role does not permit returns 403; a repository or document the Principal has no role for returns 404, so its existence is not disclosed.
 - **Permission filter:** search and answers get their scope only from the access policy as a `RepositoryScope`; never add a query path without it.
 - **Types:** all functions are type-annotated; `Any` and `type: ignore` need a comment with the reason.
