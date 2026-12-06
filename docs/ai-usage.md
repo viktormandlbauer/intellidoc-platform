@@ -18,7 +18,7 @@ This document records where AI was used in phase 1 (requirements) and phase 2 (a
 | 6 | Coherence review after the switch to PostgreSQL search, and resulting changes | All documents in `docs/`, README | List of contradictions and stale rationale; external answer provider enabled by a Global Admin; ADR-0003 and ADR-0006 merged | *To be completed*; see 6.3 |
 | 7 | Pre-implementation review and relaxed NFR targets | Whole repository | List of open points before implementation; relaxed NFR targets; small cleanups | *To be completed*; see 7.3 |
 | 8 | Resolving the design gaps found in 7 | Whole repository | Rules for job lifecycle, timeout, search result contract, answer relevance and upload; ADR-0012; requirement changes | *To be completed*; see 8.3 |
-| 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.4 |
+| 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.5 |
 
 ## 1. Review of the first draft
 

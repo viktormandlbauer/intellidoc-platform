@@ -10,7 +10,7 @@ erDiagram
     REPOSITORY ||--o{ REPOSITORY_MEMBERSHIP : grants
     USER ||--o{ DOCUMENT : uploads
     REPOSITORY ||--o{ DOCUMENT : contains
-    DOCUMENT ||--|{ OUTBOX_JOB : schedules
+    DOCUMENT ||--o{ OUTBOX_JOB : schedules
     DOCUMENT ||--o{ CHUNK : "is split into"
     USER |o--o{ SYSTEM_SETTING : "last changed"
 
