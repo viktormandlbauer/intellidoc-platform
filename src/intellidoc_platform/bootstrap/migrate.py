@@ -1,6 +1,7 @@
 """Composition root of the one-shot migration job (architecture.md §3).
 
-Applies the database migrations, then bootstraps the first Global Admin (REQ-USR-1).
+Applies the database migrations, creates the object store bucket if it is missing, then
+bootstraps the first Global Admin (REQ-USR-1).
 Run with ``python -m intellidoc_platform.bootstrap.migrate``; exits non-zero on failure.
 """
 
@@ -14,7 +15,7 @@ from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
     create_database_engine,
 )
 from intellidoc_platform.application.bootstrap import BootstrapCredentials, BootstrapGlobalAdmin
-from intellidoc_platform.bootstrap.config import MigrationSettings
+from intellidoc_platform.bootstrap.config import MigrationSettings, object_store
 from intellidoc_platform.bootstrap.logs import configure_logging
 from intellidoc_platform.domain.errors import DomainError
 
@@ -34,6 +35,8 @@ def run(settings: MigrationSettings) -> None:
     database_url = settings.database_url.get_secret_value()
     logger.info("Applying database migrations")
     migrations_runner.upgrade(database_url)
+    logger.info("Ensuring the object store bucket exists")
+    object_store(settings).ensure_bucket()
     engine = create_database_engine(database_url)
     try:
         bootstrap = BootstrapGlobalAdmin(lambda: PostgresUnitOfWork(engine), Argon2PasswordHasher())

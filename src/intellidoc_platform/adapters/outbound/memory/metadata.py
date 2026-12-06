@@ -1,13 +1,43 @@
-"""In-memory metadata store for unit tests; behaves like the PostgreSQL adapter (read committed)."""
+"""In-memory metadata store for unit tests; behaves like the PostgreSQL adapter (read committed).
 
+Each unit of work collects its writes and applies them to the shared committed state on
+``commit``. ``commit_fault`` simulates a commit that fails in one of the ways ADR-0012 handles.
+"""
+
+import itertools
 import threading
+from collections.abc import Collection
 from dataclasses import replace
+from enum import Enum, auto
 from types import TracebackType
 from typing import Self
 from uuid import UUID
 
-from intellidoc_platform.domain.errors import UsernameTaken
+from intellidoc_platform.application.ports import (
+    CommitOutcomeUnknown,
+    TransactionOutcome,
+)
+from intellidoc_platform.domain.documents import Document, OutboxJob
+from intellidoc_platform.domain.errors import RepositoryNameTaken, UsernameTaken
+from intellidoc_platform.domain.repositories import Member, Repository, Role
 from intellidoc_platform.domain.users import User, Username
+
+
+class CommitFault(Enum):
+    """A simulated commit failure; consumed by the next commit that reads its transaction ID."""
+
+    REJECTED = auto()
+    """The database rejects the commit: nothing is applied, the outcome is known."""
+    LOST_AFTER_COMMIT = auto()
+    """The commit is applied, but the connection is lost before the client hears of it."""
+    LOST_ABORTED = auto()
+    """The connection is lost before the commit; the transaction is aborted."""
+    LOST_IN_PROGRESS = auto()
+    """The connection is lost before the commit; the transaction stays in progress."""
+
+
+class CommitRejected(Exception):
+    """Raised for ``CommitFault.REJECTED``."""
 
 
 class InMemoryStore:
@@ -15,70 +45,321 @@ class InMemoryStore:
 
     def __init__(self) -> None:
         self.users: dict[UUID, User] = {}
+        self.repositories: dict[UUID, Repository] = {}
+        self.memberships: dict[tuple[UUID, UUID], Role] = {}
+        self.documents: dict[UUID, Document] = {}
+        self.outbox: dict[tuple[UUID, int], OutboxJob] = {}
         self.commit_lock = threading.Lock()
         self.global_admin_lock = threading.Lock()
+        self.repository_lock = threading.Lock()
+        self.commit_fault: CommitFault | None = None
+        self.transactions: dict[str, TransactionOutcome] = {}
+        self._transaction_ids = itertools.count(1)
 
     def unit_of_work(self) -> "InMemoryUnitOfWork":
         return InMemoryUnitOfWork(self)
 
+    def next_transaction_id(self) -> str:
+        transaction_id = str(next(self._transaction_ids))
+        self.transactions[transaction_id] = TransactionOutcome.IN_PROGRESS
+        return transaction_id
 
-class InMemoryUserRepository:
-    def __init__(self, store: InMemoryStore) -> None:
+
+_DELETED = object()
+
+
+class _Changes:
+    """Pending writes of one unit of work, per table; ``_DELETED`` marks a removed key."""
+
+    def __init__(self) -> None:
+        self.users: dict[UUID, User] = {}
+        self.repositories: dict[UUID, Repository] = {}
+        self.memberships: dict[tuple[UUID, UUID], Role | object] = {}
+        self.documents: dict[UUID, Document] = {}
+        self.outbox: dict[tuple[UUID, int], OutboxJob] = {}
+
+    def clear(self) -> None:
+        for table in (self.users, self.repositories, self.memberships, self.documents, self.outbox):
+            table.clear()
+
+
+class _Tables:
+    """Committed state overlaid with the pending writes of one unit of work."""
+
+    def __init__(self, store: InMemoryStore, changes: _Changes) -> None:
         self._store = store
-        self.pending: dict[UUID, User] = {}
-        self.holds_global_admin_lock = False
+        self._changes = changes
 
-    def _visible(self) -> dict[UUID, User]:
+    def users(self) -> dict[UUID, User]:
         with self._store.commit_lock:
             users = dict(self._store.users)
-        users.update(self.pending)
+        users.update(self._changes.users)
         return users
 
+    def repositories(self) -> dict[UUID, Repository]:
+        with self._store.commit_lock:
+            repositories = dict(self._store.repositories)
+        repositories.update(self._changes.repositories)
+        return repositories
+
+    def memberships(self) -> dict[tuple[UUID, UUID], Role]:
+        with self._store.commit_lock:
+            memberships = dict(self._store.memberships)
+        for key, role in self._changes.memberships.items():
+            if isinstance(role, Role):
+                memberships[key] = role
+            else:
+                memberships.pop(key, None)
+        return memberships
+
+    def documents(self) -> dict[UUID, Document]:
+        with self._store.commit_lock:
+            documents = dict(self._store.documents)
+        documents.update(self._changes.documents)
+        return documents
+
+    def outbox(self) -> dict[tuple[UUID, int], OutboxJob]:
+        with self._store.commit_lock:
+            outbox = dict(self._store.outbox)
+        outbox.update(self._changes.outbox)
+        return outbox
+
+
+class InMemoryUserRepository:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
+        self._tables = tables
+        self._changes = changes
+        self.holds_global_admin_lock = False
+
     def get(self, user_id: UUID) -> User | None:
-        user = self._visible().get(user_id)
+        user = self._tables.users().get(user_id)
         return replace(user) if user else None
 
     def get_by_username(self, username: Username) -> User | None:
-        for user in self._visible().values():
+        for user in self._tables.users().values():
             if user.username == username:
                 return replace(user)
         return None
 
     def list_page(self, *, offset: int, limit: int) -> list[User]:
-        users = sorted(self._visible().values(), key=lambda u: u.username.normalized)
+        users = sorted(self._tables.users().values(), key=lambda u: u.username.normalized)
         return [replace(u) for u in users[offset : offset + limit]]
 
     def count(self) -> int:
-        return len(self._visible())
+        return len(self._tables.users())
+
+    def get_usernames(self, user_ids: Collection[UUID]) -> dict[UUID, str]:
+        users = self._tables.users()
+        return {i: users[i].username.value for i in user_ids if i in users}
 
     def add(self, user: User) -> None:
-        self._ensure_username_free(user, self._visible())
-        self.pending[user.id] = replace(user)
+        _ensure_username_free(user, self._tables.users())
+        self._changes.users[user.id] = replace(user)
 
     def update(self, user: User) -> None:
-        self._ensure_username_free(user, self._visible())
-        self.pending[user.id] = replace(user)
+        _ensure_username_free(user, self._tables.users())
+        self._changes.users[user.id] = replace(user)
 
     def lock_global_admins(self) -> int:
         if not self.holds_global_admin_lock:
             self._store.global_admin_lock.acquire()
             self.holds_global_admin_lock = True
-        return sum(1 for u in self._visible().values() if u.is_active_global_admin)
+        return sum(1 for u in self._tables.users().values() if u.is_active_global_admin)
 
-    @staticmethod
-    def _ensure_username_free(user: User, users: dict[UUID, User]) -> None:
-        if any(u.username == user.username and u.id != user.id for u in users.values()):
-            raise UsernameTaken()
+
+class InMemoryRepositoryCatalog:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
+        self._tables = tables
+        self._changes = changes
+        self.holds_lock = False
+
+    def get(self, repository_id: UUID, *, for_update: bool = False) -> Repository | None:
+        if for_update and not self.holds_lock:
+            # One lock for all repositories: simpler than row locks, same effect for tests.
+            self._store.repository_lock.acquire()
+            self.holds_lock = True
+        repository = self._tables.repositories().get(repository_id)
+        return replace(repository) if repository else None
+
+    def add(self, repository: Repository) -> None:
+        _ensure_repository_name_free(repository, self._tables.repositories())
+        self._changes.repositories[repository.id] = replace(repository)
+
+    def update(self, repository: Repository) -> None:
+        _ensure_repository_name_free(repository, self._tables.repositories())
+        self._changes.repositories[repository.id] = replace(repository)
+
+    def list_visible(
+        self, user_id: UUID, *, all_active: bool, offset: int, limit: int
+    ) -> list[tuple[Repository, Role | None]]:
+        rows = self._visible(user_id, all_active=all_active)
+        return rows[offset : offset + limit]
+
+    def count_visible(self, user_id: UUID, *, all_active: bool) -> int:
+        return len(self._visible(user_id, all_active=all_active))
+
+    def _visible(self, user_id: UUID, *, all_active: bool) -> list[tuple[Repository, Role | None]]:
+        memberships = self._tables.memberships()
+        rows: list[tuple[Repository, Role | None]] = []
+        for repository in self._tables.repositories().values():
+            role = memberships.get((repository.id, user_id))
+            if repository.active and (all_active or role is not None):
+                rows.append((replace(repository), role))
+        rows.sort(key=lambda row: (row[0].name.normalized, str(row[0].id)))
+        return rows
+
+
+class InMemoryMembershipRepository:
+    def __init__(self, tables: _Tables, changes: _Changes) -> None:
+        self._tables = tables
+        self._changes = changes
+
+    def get_role(self, repository_id: UUID, user_id: UUID) -> Role | None:
+        return self._tables.memberships().get((repository_id, user_id))
+
+    def set_role(self, repository_id: UUID, user_id: UUID, role: Role) -> None:
+        if repository_id not in self._tables.repositories():
+            raise ValueError("unknown repository")
+        if user_id not in self._tables.users():
+            raise ValueError("unknown user")
+        self._changes.memberships[(repository_id, user_id)] = role
+
+    def remove(self, repository_id: UUID, user_id: UUID) -> None:
+        self._changes.memberships[(repository_id, user_id)] = _DELETED
+
+    def list_page(self, repository_id: UUID, *, offset: int, limit: int) -> list[Member]:
+        return self._members(repository_id)[offset : offset + limit]
+
+    def count(self, repository_id: UUID) -> int:
+        return len(self._members(repository_id))
+
+    def _members(self, repository_id: UUID) -> list[Member]:
+        users = self._tables.users()
+        members = [
+            Member(
+                user_id=user_id,
+                username=users[user_id].username.value,
+                user_active=users[user_id].active,
+                role=role,
+            )
+            for (repo_id, user_id), role in self._tables.memberships().items()
+            if repo_id == repository_id
+        ]
+        members.sort(key=lambda m: (m.username.lower(), str(m.user_id)))
+        return members
+
+
+class InMemoryDocumentRepository:
+    def __init__(self, tables: _Tables, changes: _Changes) -> None:
+        self._tables = tables
+        self._changes = changes
+
+    def add(self, document: Document) -> None:
+        if document.id in self._tables.documents():
+            raise ValueError("duplicate document ID")
+        if document.repository_id not in self._tables.repositories():
+            raise ValueError("unknown repository")
+        if document.uploader_id not in self._tables.users():
+            raise ValueError("unknown uploader")
+        self._changes.documents[document.id] = replace(document)
+
+    def get(self, document_id: UUID) -> Document | None:
+        document = self._tables.documents().get(document_id)
+        return replace(document) if document else None
+
+    def list_active(self, repository_id: UUID, *, offset: int, limit: int) -> list[Document]:
+        return [replace(d) for d in self._active(repository_id)[offset : offset + limit]]
+
+    def count_active(self, repository_id: UUID) -> int:
+        return len(self._active(repository_id))
+
+    def deactivate(self, document_id: UUID) -> bool:
+        document = self._tables.documents().get(document_id)
+        if document is None or not document.active:
+            return False
+        self._changes.documents[document_id] = replace(document, active=False)
+        return True
+
+    def _active(self, repository_id: UUID) -> list[Document]:
+        documents = [
+            d
+            for d in self._tables.documents().values()
+            if d.repository_id == repository_id and d.active
+        ]
+        documents.sort(key=lambda d: str(d.id))
+        documents.sort(key=lambda d: d.uploaded_at, reverse=True)
+        return documents
+
+
+class InMemoryOutboxRepository:
+    def __init__(self, tables: _Tables, changes: _Changes) -> None:
+        self._tables = tables
+        self._changes = changes
+
+    def add(self, job: OutboxJob) -> None:
+        key = (job.document_id, job.enqueue_generation)
+        if key in self._tables.outbox():
+            raise ValueError("duplicate outbox job")
+        if job.document_id not in self._tables.documents():
+            raise ValueError("unknown document")
+        self._changes.outbox[key] = job
+
+    def list_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        jobs = [j for j in self._tables.outbox().values() if j.published_at is None]
+        jobs.sort(key=lambda j: (j.enqueue_generation, str(j.document_id)))
+        return jobs[:limit]
+
+
+def _ensure_username_free(user: User, users: dict[UUID, User]) -> None:
+    if any(u.username == user.username and u.id != user.id for u in users.values()):
+        raise UsernameTaken()
+
+
+def _ensure_repository_name_free(
+    repository: Repository, repositories: dict[UUID, Repository]
+) -> None:
+    if not repository.active:
+        return
+    if any(
+        r.active and r.name == repository.name and r.id != repository.id
+        for r in repositories.values()
+    ):
+        raise RepositoryNameTaken()
 
 
 class InMemoryUnitOfWork:
     def __init__(self, store: InMemoryStore) -> None:
         self._store = store
-        self._users = InMemoryUserRepository(store)
+        self._changes = _Changes()
+        tables = _Tables(store, self._changes)
+        self._users = InMemoryUserRepository(store, tables, self._changes)
+        self._repositories = InMemoryRepositoryCatalog(store, tables, self._changes)
+        self._memberships = InMemoryMembershipRepository(tables, self._changes)
+        self._documents = InMemoryDocumentRepository(tables, self._changes)
+        self._outbox = InMemoryOutboxRepository(tables, self._changes)
+        self._transaction_id: str | None = None
 
     @property
     def users(self) -> InMemoryUserRepository:
         return self._users
+
+    @property
+    def repositories(self) -> InMemoryRepositoryCatalog:
+        return self._repositories
+
+    @property
+    def memberships(self) -> InMemoryMembershipRepository:
+        return self._memberships
+
+    @property
+    def documents(self) -> InMemoryDocumentRepository:
+        return self._documents
+
+    @property
+    def outbox(self) -> InMemoryOutboxRepository:
+        return self._outbox
 
     def __enter__(self) -> Self:
         return self
@@ -89,16 +370,79 @@ class InMemoryUnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        self._users.pending.clear()
+        self._end(TransactionOutcome.ABORTED)
+
+    def transaction_id(self) -> str:
+        if self._transaction_id is None:
+            self._transaction_id = self._store.next_transaction_id()
+        return self._transaction_id
+
+    def commit(self) -> None:
+        fault = self._store.commit_fault if self._transaction_id is not None else None
+        if fault is not None:
+            self._store.commit_fault = None
+        if fault is CommitFault.REJECTED:
+            self._end(TransactionOutcome.ABORTED)
+            raise CommitRejected("The database rejected the commit.")
+        if fault in (CommitFault.LOST_ABORTED, CommitFault.LOST_IN_PROGRESS):
+            assert self._transaction_id is not None  # noqa: S101  # fault needs an ID
+            transaction_id = self._transaction_id
+            if fault is CommitFault.LOST_IN_PROGRESS:
+                self._transaction_id = None  # stays in progress
+            self._end(TransactionOutcome.ABORTED)
+            raise CommitOutcomeUnknown(transaction_id)
+        self._apply()
+        committed_id = self._transaction_id
+        self._end(TransactionOutcome.COMMITTED)
+        if fault is CommitFault.LOST_AFTER_COMMIT:
+            assert committed_id is not None  # noqa: S101  # fault needs an ID
+            raise CommitOutcomeUnknown(committed_id)
+
+    def _apply(self) -> None:
+        changes = self._changes
+        with self._store.commit_lock:
+            users = dict(self._store.users)
+            for user in changes.users.values():
+                _ensure_username_free(user, users)
+                users[user.id] = user
+            repositories = dict(self._store.repositories)
+            for repository in changes.repositories.values():
+                _ensure_repository_name_free(repository, repositories)
+                repositories[repository.id] = repository
+            memberships = dict(self._store.memberships)
+            for key, role in changes.memberships.items():
+                if isinstance(role, Role):
+                    memberships[key] = role
+                else:
+                    memberships.pop(key, None)
+            self._store.users = users
+            self._store.repositories = repositories
+            self._store.memberships = memberships
+            self._store.documents = {**self._store.documents, **changes.documents}
+            self._store.outbox = {**self._store.outbox, **changes.outbox}
+
+    def _end(self, outcome: TransactionOutcome) -> None:
+        """Discard pending writes, record the outcome and release the locks."""
+        self._changes.clear()
+        if self._transaction_id is not None:
+            self._store.transactions[self._transaction_id] = outcome
+            self._transaction_id = None
         if self._users.holds_global_admin_lock:
             self._users.holds_global_admin_lock = False
             self._store.global_admin_lock.release()
+        if self._repositories.holds_lock:
+            self._repositories.holds_lock = False
+            self._store.repository_lock.release()
 
-    def commit(self) -> None:
-        with self._store.commit_lock:
-            committed = dict(self._store.users)
-            for user in self._users.pending.values():
-                InMemoryUserRepository._ensure_username_free(user, committed)
-                committed[user.id] = user
-            self._store.users = committed
-        self._users.pending.clear()
+
+class InMemoryTransactionStatus:
+    """Reports the outcomes recorded by the in-memory store; ``fail`` simulates a failed check."""
+
+    def __init__(self, store: InMemoryStore) -> None:
+        self._store = store
+        self.fail = False
+
+    def outcome(self, transaction_id: str) -> TransactionOutcome:
+        if self.fail:
+            return TransactionOutcome.UNKNOWN
+        return self._store.transactions.get(transaction_id, TransactionOutcome.UNKNOWN)

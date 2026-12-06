@@ -11,6 +11,8 @@ from intellidoc_platform.adapters.inbound.http.app import create_app as create_h
 from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
 from intellidoc_platform.adapters.outbound.auth.argon2_hasher import Argon2PasswordHasher
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
+from intellidoc_platform.adapters.outbound.pdf.pdfium_validator import PdfiumValidator
+from intellidoc_platform.adapters.outbound.postgres.documents import PostgresTransactionStatus
 from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
     PostgresHealthProbe,
     PostgresUnitOfWork,
@@ -18,8 +20,10 @@ from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
 )
 from intellidoc_platform.adapters.outbound.system.clock import SystemClock
 from intellidoc_platform.application.auth import Login
+from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.users import UserManagement
-from intellidoc_platform.bootstrap.config import ApiSettings
+from intellidoc_platform.bootstrap.config import ApiSettings, object_store
 from intellidoc_platform.bootstrap.logs import configure_logging
 
 
@@ -46,5 +50,15 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         health=PostgresHealthProbe(engine),
         login=Login(unit_of_work, hasher, tokens),
         users=UserManagement(unit_of_work, hasher),
+        repositories=RepositoryManagement(unit_of_work),
+        documents=DocumentManagement(
+            unit_of_work,
+            object_store(settings),
+            PdfiumValidator(),
+            PostgresTransactionStatus(engine),
+            clock,
+            max_upload_bytes=settings.max_upload_bytes,
+        ),
+        upload_temp_dir=settings.upload_temp_dir,
     )
     return create_http_app(services, on_shutdown=engine.dispose)

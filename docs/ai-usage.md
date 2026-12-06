@@ -1,6 +1,6 @@
 # AI Usage in Requirements Engineering and Architecture
 
-This document records where AI was used in phase 1 (requirements) and phase 2 (architecture and project skeleton), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
+This document records where AI was used in phase 1 (requirements), phase 2 (architecture and project skeleton) and phase 3 (repositories, roles and documents), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
 
 **Tool:** Claude (Anthropic), chat interface, November 2026.
 
@@ -20,6 +20,7 @@ This document records where AI was used in phase 1 (requirements) and phase 2 (a
 | 8 | Resolving the design gaps found in 7 | Whole repository | Rules for job lifecycle, timeout, search result contract, answer relevance and upload; ADR-0012; requirement changes | *To be completed*; see 8.3 |
 | 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.5 |
 | 10 | Phase 2 project skeleton: Compose, migrations, bootstrap, login and user management | `CONTRIBUTING.md`, `mvp.md` §7, ADR-0002, ADR-0004, ERD, US-1, US-2 | Python package, tests, Compose stack, CI workflow, doc updates | *To be completed*; see 10.5 |
+| 11 | Phase 3: repositories, roles, upload, list, download, deactivate | Phase 2 code, `mvp.md` §7, ADR-0005, ADR-0011, ADR-0012, ERD, sequence diagrams §3, §9, §10, US-3 to US-6, US-9 | Access policy, use cases, PostgreSQL and RustFS adapters, migration, tests, Compose and CI changes | *To be completed*; see 11.5 |
 
 ## 1. Review of the first draft
 
@@ -391,7 +392,60 @@ Prompts: `Add a version prefix. Password length is 12-256. usernames in ASCII on
 - Do we accept the choices in 10.3, especially the port naming and the bootstrap rule?
 - Is the code readable for every team member, and is the test split (unit, contract, integration) clear?
 
-## 11. Lessons learned [Team]
+## 11. Phase 3: repositories, roles and documents
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, working directly in the repository; started as a side session of the session in section 9, after the phase 2 pull request was merged.
+
+### 11.1 Prompt
+
+```text
+Implement phase 3 of the IntelliDoc Platform (docs/mvp.md §7) on a branch from develop,
+building on the phase 2 skeleton already in develop (auth, users, Compose, migration job, CI),
+and open a PR into develop.
+```
+
+The prompt went on to fix the scope: US-3, US-4 with REQ-REP-1..3 and REQ-ACL-1..4, the access policy in `domain` so search can take its `RepositoryScope` from it later (ADR-0005); upload as decided in ADR-0012 including the unknown commit outcome, list, metadata, streamed download and deactivation (US-5 without processing, US-6, US-9); RustFS in Compose with an `ObjectStore` port, in-memory and S3 adapters and a contract suite (ADR-0011); migrations for the four tables of the ERD; the flows of sequence diagrams §3, §9 and §10; tests named after the acceptance criteria; this entry. Processing, the outbox relay and RabbitMQ stay in phase 4, so uploads stay `pending`.
+
+### 11.2 Result (summary)
+
+- **Domain:** roles `reader` ⊂ `contributor` ⊂ `repo_admin`; repository names (1-100 characters, unique among active repositories case-insensitively); documents with the ERD's processing fields; document names without path components; the access policy in `domain/access.py` (effective role, 404 without a role, 403 for a too low role, membership rules, deactivation rule) and a `RepositoryScope` that only the policy can create and that is never empty.
+- **Application:** `RepositoryManagement` and `DocumentManagement`; new ports `RepositoryCatalog`, `MembershipRepository`, `DocumentRepository`, `OutboxRepository`, `TransactionStatus`, `ObjectStore` and `PdfValidator`; `UnitOfWork.transaction_id()` and `CommitOutcomeUnknown` for ADR-0012's unknown commit outcome.
+- **HTTP API:** `POST/GET /repositories`, `GET/PATCH /repositories/{id}`, `GET /repositories/{id}/members`, `PUT/DELETE /repositories/{id}/members/{username}`, `POST/GET /repositories/{id}/documents`, `GET /documents/{id}`, `GET /documents/{id}/content`, `POST /documents/{id}/deactivate`.
+  The upload is parsed as a stream with python-multipart into a temporary file (size limit, SHA-256), with an explicit OpenAPI schema so Swagger UI shows a file picker; new error codes `repository_name_taken` (409), `document_too_large` (413), `unsupported_document` (415) and `upload_not_completed` (503).
+- **Adapters:** PostgreSQL repositories and `pg_xact_status`; an S3 `ObjectStore` with boto3; a PDFium validator; in-memory adapters, including simulated commit failures.
+- **Migration** `0002` for `repositories`, `repository_memberships`, `documents` and `outbox_jobs`; a test compares the migrations with the table definitions.
+- **Compose and CI:** `rustfs/rustfs:1.0.6` with a volume and health check; the migration job creates the bucket; a `rustfs-test` service in the `test` profile; a RustFS service in the CI checks job; random RustFS credentials for the integration job; new variables in `.env.example`.
+- **Tests:** unit tests through the HTTP API for AC-3.1 to AC-3.3, AC-4.1 to AC-4.5, AC-5.1 to AC-5.3, AC-6.1 to AC-6.3, AC-9.1 to AC-9.4 and the phase 3 part of AC-2.3, plus every test listed in ADR-0012's confirmation; contract suites for the new metadata ports, `ObjectStore` (including a 12 MB streamed object on RustFS), `TransactionStatus` (including a connection killed before `COMMIT`) and `PdfValidator`; integration tests for demo steps 2 to 5 and 11 against the compose stack, including AC-9.4 by inspecting the database and RustFS from the API container.
+- **Checks:** ruff, mypy, import-linter, unit, contract (PostgreSQL and RustFS) and integration tests passed locally on Windows with Docker Desktop; an upload was done in Swagger UI.
+
+### 11.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Endpoint paths | Uploads and listings under `/repositories/{id}/documents`, single documents under `/documents/{id}`; members identified by username in the path; `PUT` grants or changes a role | Paths are hard to change once clients exist |
+| PDF library | pypdfium2 (PDFium), recorded in `CONTRIBUTING.md` as ADR-0012 asks | Licence and behaviour; Docling uses PDFium too |
+| Who sees members | Only a Repo Admin (and Global Admin) lists members; Readers and Contributors get 403 | REQ-ACL-2 names only the Repo Admin |
+| Members of inactive users | Listed with `user_active: false`; their role is kept | REQ-USR-4 keeps uploader information but says nothing about roles |
+| Request errors on upload | A body that is not `multipart/form-data` with exactly one part `file` returns 422; 415 is reserved for the file content | 415 could also be read as "wrong request media type" |
+| Limits | 50 MB = 52,428,800 bytes; a declared `Content-Length` may exceed it by 64 KiB of multipart framing before 413; document names up to 255 characters, repository names up to 100 | "MB" is ambiguous; the margin keeps a file of exactly the limit acceptable |
+| Failed commit | A commit the database rejects returns 500 after deleting the original; an unknown outcome that is aborted, in progress or unchecked returns 503 `upload_not_completed` | ADR-0012 says only "5xx" for the rejected case |
+| Object store | Root credentials of RustFS are used by the API; bucket `intellidoc`, keys `originals/<document ID>`, created by the migration job | A separate, less privileged access key is safer |
+| Repository lock | Membership changes and renames lock the repository row (`SELECT … FOR UPDATE`) | Serializes concurrent role changes, e.g. a Repo Admin changing a role a Global Admin is changing |
+| Scope of `RepositoryScope` | Created in the domain now, with tests, but used only from phase 5 on | Unused code until search exists |
+
+### 11.4 Not done in this phase
+
+- Processing (AC-5.4, AC-5.5), the outbox relay and RabbitMQ are phase 4; the outbox rows of uploads stay unpublished.
+- No reverse proxy yet, so the body size limit of ADR-0012 applies only in the API.
+- Repository deactivation (REQ-REP-4) is a Should; the `active` column exists and is respected everywhere.
+
+### 11.5 [Team assessment]
+
+- Do the endpoint paths and the error codes in 11.3 match what we want to present?
+- Is the access policy in `domain/access.py` readable as the single place of every permission decision?
+- Is the simulation of commit failures in the in-memory store understandable, or should those tests use PostgreSQL only?
+
+## 12. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?
