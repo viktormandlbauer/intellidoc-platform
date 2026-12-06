@@ -1,6 +1,6 @@
 # AI Usage in Requirements Engineering and Architecture
 
-This document records where AI was used in phase 1 (requirements) and phase 2 (architecture), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
+This document records where AI was used in phase 1 (requirements) and phase 2 (architecture and project skeleton), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
 
 **Tool:** Claude (Anthropic), chat interface, November 2026.
 
@@ -19,6 +19,7 @@ This document records where AI was used in phase 1 (requirements) and phase 2 (a
 | 7 | Pre-implementation review and relaxed NFR targets | Whole repository | List of open points before implementation; relaxed NFR targets; small cleanups | *To be completed*; see 7.3 |
 | 8 | Resolving the design gaps found in 7 | Whole repository | Rules for job lifecycle, timeout, search result contract, answer relevance and upload; ADR-0012; requirement changes | *To be completed*; see 8.3 |
 | 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.4 |
+| 10 | Phase 2 project skeleton: Compose, migrations, bootstrap, login and user management | `CONTRIBUTING.md`, `mvp.md` §7, ADR-0002, ADR-0004, ERD, US-1, US-2 | Python package, tests, Compose stack, CI workflow, doc updates | *To be completed*; see 10.4 |
 
 ## 1. Review of the first draft
 
@@ -326,7 +327,52 @@ Follow-ups: `fix 4 and 5`, then `what should be addressed before implementing ?`
 - Which of the remaining review findings (duplicated component diagrams, missing sequences, outbox cleanup, sign-in timing) do we fix before implementing?
 - Are the ADRs now ready to be set to `accepted`?
 
-## 10. Lessons learned [Team]
+## 10. Phase 2 project skeleton
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, working directly in the repository; started as a side session of the session in section 9.
+
+### 10.1 Prompt
+
+```text
+Build the phase 2 project skeleton of the IntelliDoc Platform (see docs/mvp.md §7) on a branch
+from develop, and open a PR into develop.
+```
+
+The prompt went on to fix the scope: the layout and tooling of `CONTRIBUTING.md`; `compose.yaml` and `.env.example` with PostgreSQL (pgvector image), the migration job and the API; a migration for the `USER` table; US-1 and US-2 as decided in ADR-0004 without API keys; one JSON error format and the generated OpenAPI specification; tests named after the acceptance criteria; a code CI workflow; this entry.
+Before writing code the AI asked us four questions; we chose Python 3.13, UUID primary keys, case-insensitive usernames, and allowed it to install uv and start Docker Desktop.
+
+### 10.2 Result (summary)
+
+- **Package** `src/intellidoc_platform` in the ports-and-adapters layout: domain (users, usernames, password rule, access policy, errors), application (ports, bootstrap, login, user management), adapters (FastAPI, PostgreSQL with SQLAlchemy Core and Alembic, Argon2id, HS256 JWT, in-memory store and clock), bootstrap (composition roots of the API and the migration job, configuration from environment variables).
+- **HTTP API:** `GET /health`, `POST /auth/token` (OAuth2 password form, so Swagger UI's "Authorize" works), `POST/GET /users`, `GET /users/me`, `GET/PATCH /users/{id}`, `POST /users/{id}/deactivate`; every error response, including 404 for unknown routes and 422 for invalid input, uses `ErrorResponse` with `code` and `message`.
+- **Compose:** PostgreSQL (`pgvector/pgvector:0.8.7-pg18-trixie`), the one-shot `migrate` job and the API from one image (`docker/app.Dockerfile`); a `postgres-test` service in the `test` profile for the contract tests; later services listed as comments.
+- **Tests:** unit tests through the HTTP API with in-memory adapters (AC-1.1 to AC-1.3, AC-2.1 to AC-2.4, identical failed logins with one password verification each, expired and tampered tokens, no secrets in logs, OpenAPI validity and error format); contract suites for `UnitOfWork`, `PasswordHasher`, `TokenIssuer`/`Authenticator` and `Clock`, run against the in-memory and the PostgreSQL adapters, including concurrent deactivation of two Global Admins (AC-2.4); integration tests against the running stack.
+- **CI:** `.github/workflows/code.yml` runs ruff, mypy, import-linter and the unit and contract tests with a PostgreSQL service, and the integration tests against `docker compose up` with random secrets.
+- **Docs:** `CONTRIBUTING.md` (status, layout, Python version, setup and checks no longer *planned*), the ERD (UUIDs, username rule), a note on port names in ADR-0002.
+- **Checks:** all of the above passed locally on Windows with Docker Desktop, plus `check_ids.py` and markdownlint; user management was tried in Swagger UI.
+
+### 10.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Endpoint paths | No version prefix; `POST /users/{id}/deactivate` returns 204; `GET /users/me` for every user | Paths are hard to change once clients exist; 204 follows the document deactivation sequence of PR 21 |
+| Password rule | 12 to 256 characters, no composition rules | Not specified in the requirements; NIST SP 800-63B asks for 15 characters for single-factor passwords |
+| Username rule | 3 to 64 ASCII letters, digits, `.`, `_`, `-` | Excludes umlauts and e-mail addresses as usernames |
+| Ports | `UnitOfWork` with `UserRepository` instead of one `MetadataRepository`; `TokenIssuer` next to `Authenticator` | Deviates in naming from the port list in ADR-0002 |
+| Global Admin invariant | A PostgreSQL advisory lock serializes every change that could remove a Global Admin and the bootstrap | Simple, but every deactivation takes the same lock |
+| Bootstrap | Runs only if no *active* Global Admin exists; fails the migration job if none exists and no credentials are set | REQ-USR-1 says "if none exists" without saying active |
+| Libraries | SQLAlchemy Core (no ORM), psycopg 3, argon2-cffi with its default parameters, PyJWT, pydantic-settings | Conventions, but the Argon2 parameters affect login time and security |
+| Health check | Liveness only, without a database check | Compose and a later orchestrator cannot see a lost database connection |
+| Edge case | A request without a token whose body is not valid JSON gets 422 instead of 401 | FastAPI parses the body before the authentication dependency runs; REQ-AUT-2 says every request |
+| Phase 3 part of AC-2.3 | "D1 remains listed with bob as uploader" is not tested yet | Needs documents; the tests say so |
+
+### 10.4 [Team assessment]
+
+- Do the endpoint paths, the password and username rules and the error codes match what we want to present?
+- Do we accept the choices in 10.3, especially the port naming and the bootstrap rule?
+- Is the code readable for every team member, and is the test split (unit, contract, integration) clear?
+
+## 11. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

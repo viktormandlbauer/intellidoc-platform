@@ -1,0 +1,98 @@
+# Services of architecture.md §3. Configuration comes from .env (copy .env.example).
+# ${VAR:?} marks variables that must be set in .env; Compose stops with an error otherwise.
+#
+# Phase 2 runs PostgreSQL, the one-shot migration job and the API.
+# Planned in later phases (mvp.md §7), not defined yet:
+#   rabbitmq        job queue (ADR-0007)                    phase 3/4
+#   rustfs          object storage for originals (ADR-0011) phase 3
+#   worker          processing worker, same image as api    phase 4
+#   embedding       embedding service (C-2)                 phase 4
+#   answer-model    local answer model service (ADR-0010)   phase 5
+#   proxy           reverse proxy with TLS (A-4)            phase 6
+
+name: intellidoc
+
+x-app: &app
+  image: intellidoc-platform:local
+  build:
+    context: .
+    dockerfile: docker/app.Dockerfile
+
+services:
+  postgres:
+    # The pgvector image, so the search index of phase 4 needs no change here (ADR-0009).
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    environment:
+      POSTGRES_DB: intellidoc
+      POSTGRES_USER: intellidoc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U intellidoc -d intellidoc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Applies the migrations and bootstraps the first Global Admin, then exits.
+  migrate:
+    <<: *app
+    command: ["python", "-m", "intellidoc_platform.bootstrap.migrate"]
+    environment:
+      INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
+      INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME: ${INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME:-}
+      INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD: ${INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD:-}
+      INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
+      INTELLIDOC_JWT_SECRET: ${INTELLIDOC_JWT_SECRET:?}
+      INTELLIDOC_TOKEN_LIFETIME_MINUTES: ${INTELLIDOC_TOKEN_LIFETIME_MINUTES:-60}
+      INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
+    ports:
+      # Plain HTTP for local use; TLS is terminated by the reverse proxy (planned, A-4).
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  # Throwaway database for the PostgreSQL contract tests; started only with --profile test:
+  #   docker compose --profile test up -d postgres-test
+  # INTELLIDOC_TEST_DATABASE_URL=postgresql+psycopg://intellidoc:intellidoc-test@127.0.0.1:5433/intellidoc_test
+  postgres-test:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    profiles: [test]
+    environment:
+      POSTGRES_DB: intellidoc_test
+      POSTGRES_USER: intellidoc
+      POSTGRES_PASSWORD: intellidoc-test  # not a secret: test data only, reachable from localhost only
+    ports:
+      - "127.0.0.1:5433:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U intellidoc -d intellidoc_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  postgres-data:
