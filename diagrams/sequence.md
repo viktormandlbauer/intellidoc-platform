@@ -22,10 +22,10 @@ sequenceDiagram
 
     C->>API: Log in (username, password)
     API->>PG: Load user by username
-    PG-->>API: password_hash, active, token_version
-    API->>API: Verify password (Argon2id)
+    PG-->>API: password_hash, active, token_version (or no row)
+    API->>API: Verify password (Argon2id) against the stored hash,<br/>or against a dummy hash if the user is unknown
     alt unknown user, wrong password or inactive user
-        API-->>C: 401
+        API-->>C: 401, same response in every case
     else valid
         API->>API: Sign JWT (sub, iat, exp, ver = token_version)
         API-->>C: 200, access token
@@ -148,6 +148,7 @@ sequenceDiagram
             R->>PG: Set published_at
         end
         R->>PG: Commit
+        R->>PG: Delete a batch of rows published before the retention period (SKIP LOCKED)
     end
     Note over R,MQ: A crash between publish and commit causes a duplicate message,<br/>which the worker's conditional claim drops
 ```
@@ -313,4 +314,58 @@ sequenceDiagram
             end
         end
     end
+```
+
+## 9. Download
+
+[ADR-0011](../docs/adr/0011-store-originals-in-rustfs.md), [ADR-0002](../docs/adr/0002-use-python-and-fastapi-with-ports-and-adapters.md), US-6, REQ-DOC-5.
+Any status can be downloaded; only activity and the role decide.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor R as Reader
+    participant API
+    participant PG as PostgreSQL
+    participant S3 as RustFS
+
+    R->>API: Download document (document ID)
+    Note over API,PG: Authenticate
+    API->>PG: Load document with its repository and the Principal's role there
+    alt document missing or inactive, repository inactive, or no role (Global Admin: always a role)
+        API-->>R: 404
+    else Reader or higher
+        API->>S3: Get object under key from document ID, streamed
+        S3-->>API: PDF bytes
+        API-->>R: 200, application/pdf with the stored name, streamed without holding the file in memory
+    end
+```
+
+## 10. Deactivate a document
+
+[ADR-0009](../docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md), [ADR-0007](../docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md), US-9, REQ-DOC-6, REQ-DOC-7.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Contributor
+    participant API
+    participant PG as PostgreSQL
+
+    C->>API: Deactivate document (document ID)
+    Note over API,PG: Authenticate
+    API->>PG: Load document with its repository and the Principal's role there
+    alt document missing or inactive, repository inactive, or no role (Global Admin: always a role)
+        API-->>C: 404
+    else Reader, or Contributor who is not the uploader
+        API-->>C: 403
+    else Contributor who uploaded it, Repo Admin or Global Admin
+        API->>PG: Set inactive if still active (waits for the row lock of a running indexing transaction)
+        alt no row updated (deactivated concurrently)
+            API-->>C: 404
+        else updated
+            API-->>C: 204
+        end
+    end
+    Note over API,PG: Original and metadata stay in storage (AC-9.4).<br/>The next listing, download and search exclude the document.<br/>A worker processing it writes nothing at its next step boundary or in the indexing transaction.
 ```

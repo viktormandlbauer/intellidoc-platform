@@ -18,7 +18,7 @@ This document records where AI was used in phase 1 (requirements) and phase 2 (a
 | 6 | Coherence review after the switch to PostgreSQL search, and resulting changes | All documents in `docs/`, README | List of contradictions and stale rationale; external answer provider enabled by a Global Admin; ADR-0003 and ADR-0006 merged | *To be completed*; see 6.3 |
 | 7 | Pre-implementation review and relaxed NFR targets | Whole repository | List of open points before implementation; relaxed NFR targets; small cleanups | *To be completed*; see 7.3 |
 | 8 | Resolving the design gaps found in 7 | Whole repository | Rules for job lifecycle, timeout, search result contract, answer relevance and upload; ADR-0012; requirement changes | *To be completed*; see 8.3 |
-| 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.4 |
+| 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.5 |
 | 10 | Phase 2 project skeleton: Compose, migrations, bootstrap, login and user management | `CONTRIBUTING.md`, `mvp.md` §7, ADR-0002, ADR-0004, ERD, US-1, US-2 | Python package, tests, Compose stack, CI workflow, doc updates | *To be completed*; see 10.5 |
 
 ## 1. Review of the first draft
@@ -321,7 +321,21 @@ Follow-ups: `fix 4 and 5`, then `what should be addressed before implementing ?`
 | ADR-0010 | 503 instead of the local model when the provider setting cannot be read | Fails safe but makes answers depend on one more lookup |
 | README | One restored sentence on separate services | The ADRs' main rationale now rests on it; check that it states our goal |
 
-### 9.4 [Team assessment]
+### 9.4 Follow-up: remaining review findings
+
+Prompt: `is implementation ready?`, then `Yes, close them` (the four smaller findings left open in 9.2).
+
+- ADR-0004 and the sign-in sequence: every failed login returns the same 401; an unknown username is verified against a dummy Argon2id hash so the response time does not reveal it.
+- ADR-0007, the outbox relay sequence and the ERD: published outbox rows are deleted after a retention period (default 7 days); unpublished rows are never deleted.
+- Sequence diagrams: new sections for download and document deactivation.
+- `diagrams/component.md` removed; the component diagrams stay in `architecture.md` §4 and the README links there.
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| ADR-0007 | Retention of 7 days, cleanup in the relay | A separate job or immediate deletion would also work; check the default |
+| Deactivation sequence | 204 on success, 404 if deactivated concurrently | Status codes are not fixed by the requirements; check they match the API conventions |
+
+### 9.5 [Team assessment]
 
 - Do we accept the choices in 9.3, or do we prefer the alternatives named there?
 - Which of the remaining review findings (duplicated component diagrams, missing sequences, outbox cleanup, sign-in timing) do we fix before implementing?
