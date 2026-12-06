@@ -30,8 +30,8 @@ jobs:
       INTELLIDOC_TEST_DATABASE_URL: postgresql+psycopg://intellidoc:intellidoc-test@127.0.0.1:5433/intellidoc_test
     steps:
       - uses: actions/checkout@v7
-      # setup-uv publishes no major-version tag, so the release is pinned.
-      - uses: astral-sh/setup-uv@v10.4.2
+      # Third-party action pinned to a commit (CodeQL); bump the hash and the comment together.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - run: uv sync --locked
@@ -46,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - run: uv sync --locked
