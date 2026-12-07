@@ -23,6 +23,7 @@ class IntegrationSettings(BaseSettings):
     intellidoc_api_url: str = "http://127.0.0.1:8000"
     intellidoc_bootstrap_admin_username: str
     intellidoc_bootstrap_admin_password: str
+    intellidoc_processing_timeout_seconds: int = 600
 
 
 @pytest.fixture(scope="session")

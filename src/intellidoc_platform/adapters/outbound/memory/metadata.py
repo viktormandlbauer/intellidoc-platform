@@ -6,8 +6,9 @@ Each unit of work collects its writes and applies them to the shared committed s
 
 import itertools
 import threading
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import replace
+from datetime import datetime
 from enum import Enum, auto
 from types import TracebackType
 from typing import Self
@@ -17,7 +18,13 @@ from intellidoc_platform.application.ports import (
     CommitOutcomeUnknown,
     TransactionOutcome,
 )
-from intellidoc_platform.domain.documents import Document, OutboxJob
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    Document,
+    OutboxJob,
+    ProcessingJob,
+    ProcessingStatus,
+)
 from intellidoc_platform.domain.errors import RepositoryNameTaken, UsernameTaken
 from intellidoc_platform.domain.repositories import Member, Repository, Role
 from intellidoc_platform.domain.users import User, Username
@@ -49,10 +56,16 @@ class InMemoryStore:
         self.memberships: dict[tuple[UUID, UUID], Role] = {}
         self.documents: dict[UUID, Document] = {}
         self.outbox: dict[tuple[UUID, int], OutboxJob] = {}
+        self.chunks: dict[UUID, list[Chunk]] = {}
         self.commit_lock = threading.Lock()
         self.global_admin_lock = threading.Lock()
         self.repository_lock = threading.Lock()
+        self.document_locks: dict[UUID, threading.Lock] = {}
+        self.locked_outbox: set[tuple[UUID, int]] = set()
         self.commit_fault: CommitFault | None = None
+        self.chunk_write_fault: Exception | None = None
+        """Raised by the next ``chunks.replace``, e.g. to simulate a statement timeout."""
+        self.statement_limits: list[float] = []
         self.transactions: dict[str, TransactionOutcome] = {}
         self._transaction_ids = itertools.count(1)
 
@@ -76,11 +89,16 @@ class _Changes:
         self.repositories: dict[UUID, Repository] = {}
         self.memberships: dict[tuple[UUID, UUID], Role | object] = {}
         self.documents: dict[UUID, Document] = {}
-        self.outbox: dict[tuple[UUID, int], OutboxJob] = {}
+        self.outbox: dict[tuple[UUID, int], OutboxJob | object] = {}
+        self.chunks: dict[UUID, list[Chunk]] = {}
 
     def clear(self) -> None:
-        for table in (self.users, self.repositories, self.memberships, self.documents, self.outbox):
-            table.clear()
+        self.users.clear()
+        self.repositories.clear()
+        self.memberships.clear()
+        self.documents.clear()
+        self.outbox.clear()
+        self.chunks.clear()
 
 
 class _Tables:
@@ -121,8 +139,18 @@ class _Tables:
     def outbox(self) -> dict[tuple[UUID, int], OutboxJob]:
         with self._store.commit_lock:
             outbox = dict(self._store.outbox)
-        outbox.update(self._changes.outbox)
+        for key, job in self._changes.outbox.items():
+            if isinstance(job, OutboxJob):
+                outbox[key] = job
+            else:
+                outbox.pop(key, None)
         return outbox
+
+    def chunks(self, document_id: UUID) -> list[Chunk]:
+        if document_id in self._changes.chunks:
+            return list(self._changes.chunks[document_id])
+        with self._store.commit_lock:
+            return list(self._store.chunks.get(document_id, []))
 
 
 class InMemoryUserRepository:
@@ -252,9 +280,12 @@ class InMemoryMembershipRepository:
 
 
 class InMemoryDocumentRepository:
-    def __init__(self, tables: _Tables, changes: _Changes) -> None:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
         self._tables = tables
         self._changes = changes
+        self.held_locks: list[threading.Lock] = []
+        self._locked: set[UUID] = set()
 
     def add(self, document: Document) -> None:
         if document.id in self._tables.documents():
@@ -265,9 +296,50 @@ class InMemoryDocumentRepository:
             raise ValueError("unknown uploader")
         self._changes.documents[document.id] = replace(document)
 
-    def get(self, document_id: UUID) -> Document | None:
+    def get(self, document_id: UUID, *, for_update: bool = False) -> Document | None:
+        if for_update and document_id not in self._locked:
+            with self._store.commit_lock:
+                lock = self._store.document_locks.setdefault(document_id, threading.Lock())
+            lock.acquire()
+            self.held_locks.append(lock)
+            self._locked.add(document_id)
         document = self._tables.documents().get(document_id)
         return replace(document) if document else None
+
+    def update_processing(self, document: Document) -> None:
+        current = self._tables.documents().get(document.id)
+        if current is None:
+            raise ValueError("unknown document")
+        self._changes.documents[document.id] = replace(
+            current,
+            processing_status=document.processing_status,
+            enqueue_generation=document.enqueue_generation,
+            processing_attempt=document.processing_attempt,
+            recovery_count=document.recovery_count,
+            processing_started_at=document.processing_started_at,
+            processing_step=document.processing_step,
+            error_message=document.error_message,
+        )
+
+    def list_lease_expired(self, started_before: datetime, *, limit: int) -> list[UUID]:
+        repositories = self._tables.repositories()
+        expired = [
+            d
+            for d in self._tables.documents().values()
+            if d.processing_status is ProcessingStatus.PROCESSING
+            and d.processing_started_at is not None
+            and d.processing_started_at <= started_before
+            and d.active
+            and repositories[d.repository_id].active
+        ]
+        expired.sort(key=lambda d: (d.processing_started_at, str(d.id)))
+        return [d.id for d in expired[:limit]]
+
+    def release_locks(self) -> None:
+        for lock in self.held_locks:
+            lock.release()
+        self.held_locks.clear()
+        self._locked.clear()
 
     def list_active(self, repository_id: UUID, *, offset: int, limit: int) -> list[Document]:
         return [replace(d) for d in self._active(repository_id)[offset : offset + limit]]
@@ -294,9 +366,11 @@ class InMemoryDocumentRepository:
 
 
 class InMemoryOutboxRepository:
-    def __init__(self, tables: _Tables, changes: _Changes) -> None:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
         self._tables = tables
         self._changes = changes
+        self.held: set[tuple[UUID, int]] = set()
 
     def add(self, job: OutboxJob) -> None:
         key = (job.document_id, job.enqueue_generation)
@@ -310,6 +384,70 @@ class InMemoryOutboxRepository:
         jobs = [j for j in self._tables.outbox().values() if j.published_at is None]
         jobs.sort(key=lambda j: (j.enqueue_generation, str(j.document_id)))
         return jobs[:limit]
+
+    def claim_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        claimed: list[OutboxJob] = []
+        candidates = self.list_unpublished(limit=len(self._tables.outbox()))
+        with self._store.commit_lock:
+            for job in candidates:
+                key = (job.document_id, job.enqueue_generation)
+                if len(claimed) == limit:
+                    break
+                if key in self._store.locked_outbox and key not in self.held:
+                    continue  # SKIP LOCKED
+                self._store.locked_outbox.add(key)
+                self.held.add(key)
+                claimed.append(job)
+        return claimed
+
+    def mark_published(self, job: ProcessingJob, published_at: datetime) -> None:
+        key = (job.document_id, job.enqueue_generation)
+        current = self._tables.outbox().get(key)
+        if current is not None:
+            self._changes.outbox[key] = replace(current, published_at=published_at)
+
+    def delete_published_before(self, cutoff: datetime, *, limit: int) -> int:
+        deleted = 0
+        with self._store.commit_lock:
+            locked = set(self._store.locked_outbox)
+        for key, job in sorted(self._tables.outbox().items(), key=lambda item: str(item[0])):
+            if deleted == limit:
+                break
+            if job.published_at is None or job.published_at >= cutoff:
+                continue
+            if key in locked and key not in self.held:
+                continue
+            self._changes.outbox[key] = _DELETED
+            deleted += 1
+        return deleted
+
+    def release_locks(self) -> None:
+        with self._store.commit_lock:
+            self._store.locked_outbox -= self.held
+        self.held.clear()
+
+
+class InMemoryChunkRepository:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
+        self._tables = tables
+        self._changes = changes
+
+    def replace(self, document_id: UUID, chunks: Sequence[Chunk]) -> None:
+        fault = self._store.chunk_write_fault
+        if fault is not None:
+            self._store.chunk_write_fault = None
+            raise fault
+        if document_id not in self._tables.documents():
+            raise ValueError("unknown document")
+        if any(chunk.document_id != document_id for chunk in chunks):
+            raise ValueError("every chunk must belong to the document")
+        if len({chunk.seq for chunk in chunks}) != len(chunks):
+            raise ValueError("duplicate chunk seq")
+        self._changes.chunks[document_id] = sorted(chunks, key=lambda c: c.seq)
+
+    def list_for_document(self, document_id: UUID) -> list[Chunk]:
+        return self._tables.chunks(document_id)
 
 
 def _ensure_username_free(user: User, users: dict[UUID, User]) -> None:
@@ -337,8 +475,9 @@ class InMemoryUnitOfWork:
         self._users = InMemoryUserRepository(store, tables, self._changes)
         self._repositories = InMemoryRepositoryCatalog(store, tables, self._changes)
         self._memberships = InMemoryMembershipRepository(tables, self._changes)
-        self._documents = InMemoryDocumentRepository(tables, self._changes)
-        self._outbox = InMemoryOutboxRepository(tables, self._changes)
+        self._documents = InMemoryDocumentRepository(store, tables, self._changes)
+        self._outbox = InMemoryOutboxRepository(store, tables, self._changes)
+        self._chunks = InMemoryChunkRepository(store, tables, self._changes)
         self._transaction_id: str | None = None
 
     @property
@@ -361,6 +500,10 @@ class InMemoryUnitOfWork:
     def outbox(self) -> InMemoryOutboxRepository:
         return self._outbox
 
+    @property
+    def chunks(self) -> InMemoryChunkRepository:
+        return self._chunks
+
     def __enter__(self) -> Self:
         return self
 
@@ -376,6 +519,9 @@ class InMemoryUnitOfWork:
         if self._transaction_id is None:
             self._transaction_id = self._store.next_transaction_id()
         return self._transaction_id
+
+    def limit_statements(self, seconds: float) -> None:
+        self._store.statement_limits.append(seconds)
 
     def commit(self) -> None:
         fault = self._store.commit_fault if self._transaction_id is not None else None
@@ -419,7 +565,14 @@ class InMemoryUnitOfWork:
             self._store.repositories = repositories
             self._store.memberships = memberships
             self._store.documents = {**self._store.documents, **changes.documents}
-            self._store.outbox = {**self._store.outbox, **changes.outbox}
+            outbox = dict(self._store.outbox)
+            for job_key, job in changes.outbox.items():
+                if isinstance(job, OutboxJob):
+                    outbox[job_key] = job
+                else:
+                    outbox.pop(job_key, None)
+            self._store.outbox = outbox
+            self._store.chunks = {**self._store.chunks, **changes.chunks}
 
     def _end(self, outcome: TransactionOutcome) -> None:
         """Discard pending writes, record the outcome and release the locks."""
@@ -433,6 +586,8 @@ class InMemoryUnitOfWork:
         if self._repositories.holds_lock:
             self._repositories.holds_lock = False
             self._store.repository_lock.release()
+        self._documents.release_locks()
+        self._outbox.release_locks()
 
 
 class InMemoryTransactionStatus:

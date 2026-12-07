@@ -7,3 +7,5 @@ def configure_logging(level: str) -> None:
         level=level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # pika logs every connection and channel at INFO; its warnings and errors are enough.
+    logging.getLogger("pika").setLevel(max(logging.WARNING, logging.getLogger().level))

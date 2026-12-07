@@ -53,7 +53,7 @@ Details:
   When conversion is done, the child sends a progress message to the parent, and the parent records step `chunk` with a fenced write ([ADR-0007](0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)); the deadline keeps running.
 * An error in the child (an exception or an exit without result) sets status `failed` with the current step and the error message, and the parent starts a new child if the old one exited.
 * The failed step (`extract`, `chunk`, `embed`, `index`) and the error message are stored with the document (REQ-ING-3).
-* The OCR engine used by Docling (e.g. EasyOCR, Tesseract or RapidOCR, languages German and English) is selected during MVP implementation based on NFR-2 and AC-5.5.
+* Docling runs OCR with Tesseract (languages German and English); see More Information.
 
 ### Consequences
 
@@ -112,3 +112,7 @@ Details:
 
 * Replaces constraint C-1 and assumption A-5 in [`architecture.md`](../architecture.md).
 * A `DocumentParser` interface hides Docling, so the self-assembled pipeline stays a fallback.
+* OCR engine: Tesseract through Docling's Tesseract command-line option, with the German and English language packs from the operating-system packages (`tesseract-ocr`, `tesseract-ocr-deu`, `tesseract-ocr-eng`).
+  Judged against AC-5.5: the integration test with a generated scanned PDF without a text layer finds the printed words in the stored chunks with the right page number; the search part of AC-5.5 follows with search in phase 5.
+  Judged against NFR-2: Tesseract runs on CPU without a model download and is the lightest of the three options; the timed run with the deployment configuration is still open.
+  EasyOCR and RapidOCR were not chosen, because they bring further models into the image and, for EasyOCR, more memory per worker.

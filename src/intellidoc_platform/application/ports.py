@@ -3,7 +3,7 @@
 Every port has an adapter in ``adapters/outbound`` and a contract test suite in ``tests/contract``.
 """
 
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -12,7 +12,14 @@ from types import TracebackType
 from typing import Protocol, Self
 from uuid import UUID
 
-from intellidoc_platform.domain.documents import Document, OutboxJob
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    Document,
+    OutboxJob,
+    ParsedChunk,
+    ProcessingJob,
+    TextSearchConfig,
+)
 from intellidoc_platform.domain.repositories import Member, Repository, Role
 from intellidoc_platform.domain.users import Principal, User, Username
 
@@ -155,8 +162,24 @@ class DocumentRepository(Protocol):
 
     def add(self, document: Document) -> None: ...
 
-    def get(self, document_id: UUID) -> Document | None:
-        """The document, active or not."""
+    def get(self, document_id: UUID, *, for_update: bool = False) -> Document | None:
+        """The document, active or not.
+
+        With ``for_update`` the document is locked until the unit of work ends; processing
+        changes and deactivation of one document are serialized by this lock (ADR-0009).
+        """
+        ...
+
+    def update_processing(self, document: Document) -> None:
+        """Store the processing fields of ``document`` (status, generation, attempt, recovery
+        count, start, step, error message); the caller holds the document's lock.
+        """
+        ...
+
+    def list_lease_expired(self, started_before: datetime, *, limit: int) -> list[UUID]:
+        """Active documents of active repositories in ``processing`` that started at or before
+        ``started_before``, oldest first (recovery sweep, ADR-0007).
+        """
         ...
 
     def list_active(self, repository_id: UUID, *, offset: int, limit: int) -> list[Document]:
@@ -180,6 +203,39 @@ class OutboxRepository(Protocol):
 
     def list_unpublished(self, *, limit: int) -> list[OutboxJob]:
         """Jobs not yet published, oldest generation first."""
+        ...
+
+    def claim_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        """Like ``list_unpublished``, but lock the jobs until the unit of work ends and skip
+        jobs another unit of work holds, so relays do not publish a job concurrently.
+        """
+        ...
+
+    def mark_published(self, job: ProcessingJob, published_at: datetime) -> None: ...
+
+    def delete_published_before(self, cutoff: datetime, *, limit: int) -> int:
+        """Delete up to ``limit`` jobs published before ``cutoff``, skipping locked ones; return
+        how many were deleted. Unpublished jobs are never deleted.
+        """
+        ...
+
+
+class StatementTimedOut(Exception):
+    """A statement ran longer than ``UnitOfWork.limit_statements`` allowed and was aborted."""
+
+
+class ChunkRepository(Protocol):
+    """The chunks of documents (ERD ``CHUNK``, ADR-0009)."""
+
+    def replace(self, document_id: UUID, chunks: Sequence[Chunk]) -> None:
+        """Delete the document's chunks and insert ``chunks`` (REQ-ING-4).
+
+        Raises ``StatementTimedOut`` if the statement limit of the unit of work is exceeded.
+        """
+        ...
+
+    def list_for_document(self, document_id: UUID) -> list[Chunk]:
+        """The document's chunks in ``seq`` order."""
         ...
 
 
@@ -217,6 +273,9 @@ class UnitOfWork(Protocol):
     @property
     def outbox(self) -> OutboxRepository: ...
 
+    @property
+    def chunks(self) -> ChunkRepository: ...
+
     def __enter__(self) -> Self: ...
 
     def __exit__(
@@ -228,6 +287,10 @@ class UnitOfWork(Protocol):
 
     def transaction_id(self) -> str:
         """The ID of this transaction, for ``TransactionStatus`` if the commit outcome is lost."""
+        ...
+
+    def limit_statements(self, seconds: float) -> None:
+        """Abort any later statement of this unit of work that runs longer than ``seconds``."""
         ...
 
     def commit(self) -> None:
@@ -298,4 +361,92 @@ class PdfValidator(Protocol):
         Accepted: it starts with the PDF header, opens without a password and has a page.
         The reason is for logs only and never contains document text.
         """
+        ...
+
+
+class PublishFailed(Exception):
+    """The broker did not confirm the job; it may or may not have been delivered."""
+
+
+class JobPublisher(Protocol):
+    """Publishes processing jobs to the workers (ADR-0007)."""
+
+    def publish(self, job: ProcessingJob) -> None:
+        """Publish ``job`` persistently and wait for the broker's confirmation.
+
+        Raises ``PublishFailed`` if the broker cannot be reached or does not confirm.
+        """
+        ...
+
+    def close(self) -> None: ...
+
+
+class ParsingFailed(Exception):
+    """The parser could not process a document; ``message`` is stored with it (REQ-ING-3)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class ParsingTimedOut(ParsingFailed):
+    """The parser did not finish before the deadline and was stopped (ADR-0008)."""
+
+    def __init__(self) -> None:
+        super().__init__("timeout")
+
+
+class ParsingMemoryExceeded(ParsingFailed):
+    """The parser used more memory than allowed and was stopped (ADR-0008)."""
+
+    def __init__(self) -> None:
+        super().__init__("memory limit")
+
+
+class DocumentParser(Protocol):
+    """Extracts text (with OCR) from a PDF and splits it into chunks (ADR-0008)."""
+
+    def parse(
+        self, source: Path, *, timeout: float, on_converted: Callable[[], None]
+    ) -> list[ParsedChunk]:
+        """The chunks of the PDF at ``source``, in document order.
+
+        ``on_converted`` is called once when extraction is done and chunking starts. Raises
+        ``ParsingTimedOut`` after ``timeout`` seconds, ``ParsingMemoryExceeded`` above the memory
+        limit and ``ParsingFailed`` for any other error; the parser stays usable afterwards.
+        """
+        ...
+
+    def close(self) -> None: ...
+
+
+class LanguageDetector(Protocol):
+    def detect(self, text: str) -> TextSearchConfig:
+        """German or English if ``text`` is clearly in that language, otherwise ``SIMPLE``."""
+        ...
+
+
+type Embedding = tuple[float, ...]
+
+
+class EmbeddingFailed(Exception):
+    """The embedding service failed or did not answer in time."""
+
+
+class Embedder(Protocol):
+    """Turns passages and queries into vectors (ADR-0009); separate operations, because many
+    retrieval models expect different prefixes for the two.
+    """
+
+    @property
+    def model(self) -> str | None:
+        """The identifier of the embedding model, ``None`` if no model produces vectors."""
+        ...
+
+    def embed_passages(self, texts: Sequence[str], *, timeout: float) -> list[Embedding]:
+        """One vector per text, in order. Raises ``EmbeddingFailed``."""
+        ...
+
+    def embed_query(self, text: str, *, timeout: float) -> Embedding:
+        """Raises ``EmbeddingFailed``."""
         ...

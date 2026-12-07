@@ -1,6 +1,7 @@
 """Composition root of the API process.
 
-Run with ``uvicorn --factory intellidoc_platform.bootstrap.api:create_app``.
+Run with ``uvicorn --factory intellidoc_platform.bootstrap.api:create_app``. Besides the HTTP API,
+every API instance runs the outbox relay in background threads (ADR-0007).
 """
 
 from datetime import timedelta
@@ -18,13 +19,19 @@ from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
     PostgresUnitOfWork,
     create_database_engine,
 )
+from intellidoc_platform.adapters.outbound.queue.rabbitmq import RabbitMqJobPublisher
 from intellidoc_platform.adapters.outbound.system.clock import SystemClock
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.processing import OutboxRelay
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.users import UserManagement
-from intellidoc_platform.bootstrap.config import ApiSettings, object_store
+from intellidoc_platform.bootstrap.background import PeriodicTask
+from intellidoc_platform.bootstrap.config import ApiSettings, broker, object_store
 from intellidoc_platform.bootstrap.logs import configure_logging
+
+# Seconds between deletions of published outbox rows older than the retention period.
+OUTBOX_CLEANUP_SECONDS = 60
 
 
 def create_app(settings: ApiSettings | None = None) -> FastAPI:
@@ -61,4 +68,26 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         ),
         upload_temp_dir=settings.upload_temp_dir,
     )
-    return create_http_app(services, on_shutdown=engine.dispose)
+    publisher = RabbitMqJobPublisher(broker(settings))
+    relay = OutboxRelay(
+        unit_of_work,
+        publisher,
+        clock,
+        retention=timedelta(days=settings.outbox_retention_days),
+    )
+    tasks = [
+        PeriodicTask("outbox relay", relay.relay_once, settings.outbox_poll_seconds),
+        PeriodicTask("outbox cleanup", relay.clean_up_once, OUTBOX_CLEANUP_SECONDS),
+    ]
+
+    def start() -> None:
+        for task in tasks:
+            task.start()
+
+    def stop() -> None:
+        for task in tasks:
+            task.stop()
+        publisher.close()
+        engine.dispose()
+
+    return create_http_app(services, on_startup=start, on_shutdown=stop)
