@@ -46,7 +46,7 @@ Facts that the implementation depends on:
 * Two parallel slots of 4,096 tokens of context each; thinking is switched off.
   The API sends at most 5 passages within an estimated 2,000 tokens and caps the answer at 384 tokens, with a timeout of 90 s and at most 2 answers at the same time; all are configuration (ADR-0010, `.env.example`), provisional until NFR-9 is measured.
 * The API names the model by its alias `qwen3-4b-instruct-2507`; llama.cpp serves one model and does not check the name.
-* CI builds the same server image with Qwen2.5-0.5B-Instruct (Apache-2.0, about 0.5 GB, `.github/compose.ci.yaml`), so its tests check the protocol, permissions and sources within the runner's time and memory, not answer quality.
+* CI builds the same server image with Qwen2.5-1.5B-Instruct (Apache-2.0, about 1.1 GB, `.github/compose.ci.yaml`; Qwen2.5-0.5B-Instruct often replied with a bare citation marker), so its tests check the protocol, permissions and sources within the runner's time and memory, not answer quality.
 
 ### Consequences
 

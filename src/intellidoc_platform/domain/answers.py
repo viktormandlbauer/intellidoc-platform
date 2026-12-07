@@ -66,8 +66,9 @@ and a question.
 
 Rules:
 - Answer only from the passages. Do not use any other knowledge.
-- Cite every statement with the number of the passage it comes from in square brackets, e.g. [1] \
-or [2][3]. Cite only numbers of the given passages.
+- Answer in complete sentences that state the facts. A citation alone is not an answer.
+- End every sentence with the number attribute of the passage it comes from in square brackets, \
+e.g. [1] or [2][3]. Cite only numbers of the given passages, never numbers from their text.
 - If the passages do not contain the answer, say that the documents do not answer the question, \
 and nothing else.
 - Answer in the language of the question, briefly and factually.
@@ -136,7 +137,8 @@ def build_prompt(question: str, passages: Sequence[Passage], limits: PromptLimit
         "Passages:\n\n"
         + "\n\n".join(blocks)
         + f"\n\nQuestion: {_quote(question)}\n\n"
-        + "Answer the question from the passages above and cite them as [n]."
+        + "Answer the question in complete sentences from the passages above, "
+        + "each sentence followed by its passage number in square brackets."
     )
     return Prompt(SYSTEM_PROMPT, user, tuple(passage for passage, _ in chosen))
 
