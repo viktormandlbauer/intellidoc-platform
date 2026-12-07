@@ -132,8 +132,9 @@ def test_get_for_update_serializes_processing_changes(
             threading.Event().wait(0.3)
             assert locked.claim(1, T0)
             uow.documents.update_processing(locked)
-            uow.commit()
+            # Recorded while the lock is held: after the commit, the main thread may run first.
             order.append("first")
+            uow.commit()
 
     thread = threading.Thread(target=claim_slowly)
     thread.start()

@@ -39,7 +39,7 @@ The MVP passes when the demo runs on a fresh installation and all Must acceptanc
 | Answers | Generated answers to questions with page-level source references, from permitted passages only | REQ-ANS-1…4 (US-13) |
 | Quality | Performance, processing time, search quality, security, OpenAPI, answer time | NFR-1…4, NFR-8, NFR-9 |
 
-Swagger UI serves as the demo client for the HTTP API.
+The web client ([ADR-0013](adr/0013-build-web-client-with-react-typescript-and-vite.md)) serves as the demo client for every role; Swagger UI documents and exercises the HTTP API.
 
 ## 4. Planned after the Musts (Should)
 
@@ -67,7 +67,6 @@ Swagger UI serves as the demo client for the HTTP API.
 | Hard delete / purge of inactive data | Needed eventually (GDPR erasure), not for the MVP. |
 | Reactivation of users, repositories or documents | Not needed for the MVP. |
 | Audit log | Desirable for a document system; deferred. Application logs record security-relevant errors only. |
-| Graphical user interface | Swagger UI covers the demo. |
 
 ## 6. Dependencies and costs
 

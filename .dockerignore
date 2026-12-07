@@ -1,7 +1,12 @@
-# Only pyproject.toml, uv.lock, README.md and src/ are needed by docker/app.Dockerfile.
+# Only pyproject.toml, uv.lock, README.md and src/ are needed by docker/app.Dockerfile,
+# and web/ and docker/caddy/ by docker/web.Dockerfile.
 *
 !pyproject.toml
 !uv.lock
 !README.md
 !src/
+!web/
+!docker/caddy/
+web/node_modules
+web/dist
 **/__pycache__
