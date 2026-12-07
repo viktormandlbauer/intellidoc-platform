@@ -1,0 +1,50 @@
+# Serves the web client (ADR-0013) and forwards the API on the same origin, so the API needs no
+# CORS configuration. Plain HTTP for local use and the demo; TLS termination, refusing plain
+# HTTP and certificates follow with the reverse proxy decision (A-4) in phase 6.
+
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	encode zstd gzip
+
+	# Above the API's upload limit plus its multipart allowance, so the API, not the proxy,
+	# answers an oversized upload with 413 in its JSON error format (ADR-0012).
+	request_body {
+		max_size {$INTELLIDOC_PROXY_MAX_BODY_SIZE:51MiB}
+	}
+
+	# Request bodies are streamed and responses have no proxy timeout, so uploads and answers
+	# that take up to the API's answer timeout pass through unchanged.
+	@api path /api/* /docs /docs/* /openapi.json
+	handle @api {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		header {
+			# Document text is rendered as text, and no script runs from another origin (ADR-0013).
+			# Mantine sets inline styles; pdf.js runs in a same-origin worker.
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+		}
+		# Built assets have content hashes in their names; index.html must always be fresh.
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@index not path /assets/*
+		header @index Cache-Control "no-cache"
+		# Client-side routes such as /repositories/<id> are served by index.html.
+		try_files {path} /index.html
+		file_server
+	}
+
+	# JSON access log; Caddy redacts Authorization and Cookie headers by default.
+	log {
+		output stdout
+		format json
+	}
+}

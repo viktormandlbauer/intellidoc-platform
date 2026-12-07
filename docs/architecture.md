@@ -38,7 +38,7 @@ C-2 (local embedding model) is decided provisionally in ADR-0014, and the local 
 
 ## 2. Level 1 – System context
 
-The IntelliDoc Platform is one system used by people through Swagger UI or scripts and by other systems through the API.
+The IntelliDoc Platform is one system used by people through the web client, Swagger UI or scripts and by other systems through the API.
 
 ```mermaid
 C4Context
@@ -78,7 +78,7 @@ A one-shot **migration job** (same image as the API) applies the database migrat
 C4Container
   title Container diagram – IntelliDoc Platform
 
-  Person(user, "User", "Any role, via Swagger UI or script")
+  Person(user, "User", "Any role, via the web client, Swagger UI or script")
 
   System_Boundary(sys, "IntelliDoc Platform (company server)") {
     Container(proxy, "Reverse proxy", "Caddy (A-4)", "TLS termination, upload size limit")

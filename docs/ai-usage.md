@@ -26,7 +26,8 @@ This document records where AI was used in phase 1 (requirements), phase 2 (arch
 | 14 | Phase 4b: embeddings with BAAI/bge-m3 | Phase 4a code, the team's model choice, ADR-0009, ERD | ADR-0014, embedding service, HTTP adapter, migration, `HybridChunker`, tests, Compose and CI changes | *To be completed*; see 14.5 |
 | 15 | Phase 5a: permission-filtered hybrid search | Phase 4 code, ADR-0005, ADR-0009, ADR-0010, sequence diagram §7, US-7, US-8 | `SearchIndex` port with in-memory and PostgreSQL adapters, search use case and endpoint, passage operation, tests, Compose and doc changes | *To be completed*; see 15.5 |
 | 16 | Phase 5b: generated answers with page-level sources | Phase 5a code, ADR-0010, sequence diagram §8, `architecture.md` §4.2, ERD, US-13, the team's model choice | ADR-0015, answer use case and endpoint, `AnswerModel` port with an OpenAI-compatible adapter, settings table, answer model service, tests, Compose, CI and doc changes | *To be completed*; see 16.5 |
-| 17 | ADR for the reverse proxy | The team's choice of Caddy, ADR-0012, ADR-0013, NFR-4, NFR-9, A-4 | ADR-0016 (proposed), A-4 moved to the decided constraints, references in `mvp.md`, ADR-0013 and Compose | *To be completed*; see 17.4 |
+| 17 | Demo web client | ADR-0013, the API's OpenAPI specification, `domain/access.py`, the team's choice of scope, serving and UI library | `web/` (React, TypeScript, Vite, Mantine), generated API types, tests, Caddy image and Compose service, CI job, doc changes | *To be completed*; see 17.5 |
+| 18 | ADR for the reverse proxy | The team's choice of Caddy, ADR-0012, ADR-0013, NFR-4, NFR-9, A-4 | ADR-0016 (proposed), A-4 moved to the decided constraints, references in `mvp.md`, ADR-0013 and Compose | *To be completed*; see 18.4 |
 
 ## 1. Review of the first draft
 
@@ -727,11 +728,55 @@ The AI asked the team to choose the local model from three candidates (Qwen3-4B-
 - Is the "no answer" rule strict enough, and is the threshold of 0.55 a sensible start?
 - Do the permission tests cover the promise that no passage outside the scope reaches the model?
 
-## 17. Reverse proxy ADR
+## 17. Demo web client
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, working in its own worktree on a branch from `develop`.
+
+### 17.1 Prompt
+
+```text
+Now i would like to implement the demo SPA app
+```
+
+The AI asked three questions, and the team chose: all roles' workflows, the Vite dev server plus a Compose service with Caddy serving the build, and Mantine as the component library.
+
+### 17.2 Result (summary)
+
+- **Pages:** login; search with a repository filter, pagination and the keyword-only notice, and questions with the answer and its numbered sources; repositories (create for a Global Admin); a repository's documents with a drop zone for PDFs, the processing status polled every 2 s until `indexed` or `failed`, and deactivation; members (add, change role, remove) and renaming for Repo Admins; users (create, edit, deactivate) for a Global Admin; a PDF viewer that opens a hit or a source at its page, with download.
+- **API access:** `scripts/export_openapi.py` writes the specification to `web/openapi.json`; openapi-typescript generates `web/src/api/schema.d.ts`; openapi-fetch sends the token from `sessionStorage` as a bearer header, and every 401 except a failed login ends the session.
+- **Roles in the UI:** `web/src/auth/permissions.ts` mirrors `domain/access.py` to hide controls; the API's 403 and 404 remain the decision.
+- **Serving:** `docker/web.Dockerfile` builds the app with Node.js and serves it with Caddy, which forwards `/api`, `/docs` and `/openapi.json` to the API, sets a Content Security Policy for the app and a body size limit above the API's upload limit; Compose service `web` on port 8080.
+- **CI:** the checks job compares `web/openapi.json` with the API; a new job checks the generated types, type-checks, lints, tests and builds the web client.
+- **Docs:** `CONTRIBUTING.md`, `mvp.md` (the graphical interface is no longer excluded), the system context in `architecture.md`, ADR-0013 (oxlint instead of ESLint), `.env.example`.
+
+### 17.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| TypeScript version | 5.9 instead of the template's 7.0 | openapi-typescript needs the TypeScript 5 compiler API |
+| Linter | oxlint from Vite's template instead of ESLint (ADR-0013) | Fewer rules than ESLint with typescript-eslint |
+| Status polling | Every 2 s while a listed document is `pending` or `processing` | Load on the API with many open tabs |
+| Plain HTTP | The `web` service serves over HTTP on port 8080 until phase 6 | NFR-4 requires TLS for external traffic; the demo must run on a trusted network or wait for the proxy with TLS |
+| Content Security Policy | `style-src 'unsafe-inline'` for Mantine's inline styles | Weakens the policy for styles; scripts stay restricted to the same origin |
+| Bundle | The PDF viewer is loaded on demand; the main bundle is about 220 kB compressed | Acceptable on a company network |
+
+### 17.4 Not done
+
+- The Playwright smoke test of ADR-0013's confirmation.
+- TLS, refusing plain HTTP and certificates; they follow with the reverse proxy in phase 6 (A-4).
+- API keys (US-12), retry of failed documents (US-10), repository deactivation (US-11) and the external answer provider setting (US-16), whose endpoints do not exist yet.
+
+### 17.5 [Team assessment]
+
+- Does the web client cover the demo scenario of `mvp.md`, and is it understandable without explanation?
+- Do we accept the choices in 17.3, especially plain HTTP for the demo?
+- Should the Playwright smoke test be added before the demo?
+
+## 18. Reverse proxy ADR
 
 **Tool:** Claude Code (Anthropic), desktop app, December 2026.
 
-### 17.1 Prompt
+### 18.1 Prompt
 
 ```text
 I would nominate React + TypeScript + Vite and caddy as the proxy
@@ -739,13 +784,13 @@ I would nominate React + TypeScript + Vite and caddy as the proxy
 
 The team chose Caddy; the AI wrote the ADR and compared it with nginx and Traefik.
 
-### 17.2 Result (summary)
+### 18.2 Result (summary)
 
 - **ADR-0016 (proposed):** Caddy as the only service with a published port; certificates from the operator, or from Caddy's internal certificate authority for local use and the demo; plain HTTP refused instead of redirected; routing of `/api/*`, `/openapi.json` and `/docs` to the API and of everything else to the web client of ADR-0013; a request body limit above the API's upload limit; no proxy timeout and no request buffering; credentials redacted in the access log.
 - **Other changes:** A-4 moved from the assumptions to the decided constraints in `architecture.md`; Caddy named in the container diagram, the dependencies of `mvp.md` §6, ADR-0013 and the comments in `compose.yaml`.
 - **Unchanged:** ADR-0013 stays proposed; this entry records the team's preference for it, not its acceptance.
 
-### 17.3 Decisions made by the AI that need human validation
+### 18.3 Decisions made by the AI that need human validation
 
 | Item | AI choice | Why it needs checking |
 |---|---|---|
@@ -754,13 +799,13 @@ The team chose Caddy; the AI wrote the ADR and compared it with nginx and Traefi
 | Published ports | Only the proxy; the API's port 8000 moves to a Compose override for development | Changes how the team runs the stack locally once phase 6 starts |
 | Body size limit | 51 MiB by default, from the environment | Must be kept above `INTELLIDOC_MAX_UPLOAD_BYTES` plus 64 KiB when that limit changes |
 
-### 17.4 [Team assessment]
+### 18.4 [Team assessment]
 
 - Is refusing plain HTTP acceptable for the demo, or do we prefer a redirect?
 - Where do the certificates come from on the reference server?
 - Do we mark ADR-0013 and ADR-0016 as accepted now, or with the other ADRs?
 
-## 18. Lessons learned [Team]
+## 19. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

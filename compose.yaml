@@ -146,6 +146,28 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # Web client (ADR-0013) behind Caddy: serves the single-page app and forwards /api, /docs and
+  # /openapi.json to the API on one origin. Plain HTTP for local use and the demo; TLS follows
+  # with the reverse proxy in phase 6 (A-4).
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    image: intellidoc-web:local
+    environment:
+      INTELLIDOC_PROXY_MAX_BODY_SIZE: ${INTELLIDOC_PROXY_MAX_BODY_SIZE:-51MiB}
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
   # Processing worker (ADR-0001): consumes jobs, runs Docling in a child process, writes chunks.
   # Scale with: docker compose up --scale worker=N
   worker:

@@ -21,7 +21,7 @@ globs:
 
 ignores:
   - ".obsidian/**"
-  - "node_modules/**"
+  - "**/node_modules/**"
   # Python virtual environment created by uv sync.
   - ".venv/**"
   # MADR templates: their blank lines are deliberate placeholders.
