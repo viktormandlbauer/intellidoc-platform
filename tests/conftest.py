@@ -37,5 +37,44 @@ def postgres_engine(postgres_url: str) -> Iterator[Engine]:
 @pytest.fixture
 def clean_postgres(postgres_engine: Engine) -> Engine:
     with postgres_engine.begin() as connection:
-        connection.execute(text("TRUNCATE users"))
+        connection.execute(
+            text(
+                "TRUNCATE users, repositories, repository_memberships, documents, outbox_jobs,"
+                " chunks"
+            )
+        )
     return postgres_engine
+
+
+@pytest.fixture(scope="session")
+def s3_settings() -> dict[str, str]:
+    """Endpoint and credentials of a throwaway S3 store (RustFS) for the ObjectStore contract.
+
+    Skipped if INTELLIDOC_TEST_S3_ENDPOINT_URL is unset, except in CI.
+    """
+    endpoint = os.environ.get("INTELLIDOC_TEST_S3_ENDPOINT_URL")
+    if not endpoint:
+        if os.environ.get("CI"):
+            pytest.fail("INTELLIDOC_TEST_S3_ENDPOINT_URL must be set in CI")
+        pytest.skip("INTELLIDOC_TEST_S3_ENDPOINT_URL is not set")
+    return {
+        "endpoint_url": endpoint,
+        "access_key_id": os.environ.get("INTELLIDOC_TEST_S3_ACCESS_KEY_ID", "intellidoc-test"),
+        "secret_access_key": os.environ.get(
+            "INTELLIDOC_TEST_S3_SECRET_ACCESS_KEY", "intellidoc-test-secret"
+        ),
+    }
+
+
+@pytest.fixture(scope="session")
+def amqp_url() -> str:
+    """URL of a throwaway RabbitMQ for the JobPublisher contract (rabbitmq-test in compose.yaml).
+
+    Skipped if INTELLIDOC_TEST_AMQP_URL is unset, except in CI.
+    """
+    url = os.environ.get("INTELLIDOC_TEST_AMQP_URL")
+    if not url:
+        if os.environ.get("CI"):
+            pytest.fail("INTELLIDOC_TEST_AMQP_URL must be set in CI")
+        pytest.skip("INTELLIDOC_TEST_AMQP_URL is not set")
+    return url

@@ -148,6 +148,8 @@ sequenceDiagram
             R->>PG: Set published_at
         end
         R->>PG: Commit
+    end
+    loop every cleanup interval
         R->>PG: Delete a batch of rows published before the retention period (SKIP LOCKED)
     end
     Note over R,MQ: A crash between publish and commit causes a duplicate message,<br/>which the worker's conditional claim drops
@@ -174,9 +176,9 @@ sequenceDiagram
     alt no row updated (claimed elsewhere, finished, inactive or older generation)
         W->>MQ: Ack, drop
     else claimed with attempt n
-        W->>X: Convert document, wait until the deadline (started_at + timeout)
-        X->>S3: Read original
-        S3-->>X: PDF
+        W->>S3: Read original
+        S3-->>W: PDF, written to a temporary file
+        W->>X: Convert the file, wait until the deadline (started_at + timeout)
         X->>X: Text layer, OCR per page, layout
         X-->>W: Progress: conversion done
         W->>PG: Fenced: step chunk
@@ -202,6 +204,8 @@ sequenceDiagram
     end
     Note over W,PG: At each step boundary: document inactive → write nothing, ack, status unchanged.<br/>Error or timeout in embed or index → fenced failed with that step, ack.
 ```
+
+Until the embedding model is chosen (C-2), step `embed` runs against a no-op adapter and no vectors are stored ([ERD](erd.md)).
 
 ## 6. Recovery and undeliverable jobs
 

@@ -1,0 +1,488 @@
+"""Repositories, memberships, documents and the outbox in PostgreSQL, via SQLAlchemy Core."""
+
+import logging
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from uuid import UUID
+
+from psycopg.errors import QueryCanceled
+from sqlalchemy import (
+    Connection,
+    Engine,
+    Insert,
+    Row,
+    Select,
+    Update,
+    bindparam,
+    cast,
+    delete,
+    func,
+    insert,
+    select,
+    text,
+    true,
+    tuple_,
+    update,
+)
+from sqlalchemy.dialects.postgresql import REGCONFIG
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+
+from intellidoc_platform.adapters.outbound.postgres.tables import (
+    REPOSITORY_NAME_UNIQUE_INDEX,
+    chunks,
+    documents,
+    outbox_jobs,
+    repositories,
+    repository_memberships,
+    users,
+)
+from intellidoc_platform.application.ports import StatementTimedOut, TransactionOutcome
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    Document,
+    OutboxJob,
+    ProcessingJob,
+    ProcessingStatus,
+    TextSearchConfig,
+)
+from intellidoc_platform.domain.errors import RepositoryNameTaken
+from intellidoc_platform.domain.repositories import Member, Repository, RepositoryName, Role
+
+logger = logging.getLogger(__name__)
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    return value.astimezone(UTC) if value is not None else None
+
+
+@contextmanager
+def _statement_limit() -> Iterator[None]:
+    """Translate a statement cancelled by ``statement_timeout`` into ``StatementTimedOut``."""
+    try:
+        yield
+    except OperationalError as error:
+        if isinstance(error.orig, QueryCanceled):
+            raise StatementTimedOut() from None
+        raise
+
+
+class PostgresRepositoryCatalog:
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def get(self, repository_id: UUID, *, for_update: bool = False) -> Repository | None:
+        query = select(repositories).where(repositories.c.id == repository_id)
+        if for_update:
+            query = query.with_for_update()
+        row = self._connection.execute(query).one_or_none()
+        return _to_repository(row) if row else None
+
+    def add(self, repository: Repository) -> None:
+        self._write(insert(repositories).values(id=repository.id, **_repository_values(repository)))
+
+    def update(self, repository: Repository) -> None:
+        self._write(
+            update(repositories)
+            .where(repositories.c.id == repository.id)
+            .values(**_repository_values(repository))
+        )
+
+    def list_visible(
+        self, user_id: UUID, *, all_active: bool, offset: int, limit: int
+    ) -> list[tuple[Repository, Role | None]]:
+        query = (
+            self._visible(user_id, all_active=all_active)
+            .order_by(func.lower(repositories.c.name), repositories.c.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [
+            (_to_repository(row), Role(row.role) if row.role else None)
+            for row in self._connection.execute(query)
+        ]
+
+    def count_visible(self, user_id: UUID, *, all_active: bool) -> int:
+        query = select(func.count()).select_from(
+            self._visible(user_id, all_active=all_active).subquery()
+        )
+        return self._connection.execute(query).scalar_one()
+
+    @staticmethod
+    def _visible(user_id: UUID, *, all_active: bool) -> Select[UUID, str, bool, str]:
+        membership = repository_memberships
+        query = select(
+            repositories.c.id, repositories.c.name, repositories.c.active, membership.c.role
+        ).select_from(
+            repositories.outerjoin(
+                membership,
+                (membership.c.repository_id == repositories.c.id)
+                & (membership.c.user_id == user_id),
+            )
+        )
+        query = query.where(repositories.c.active)
+        if not all_active:
+            query = query.where(membership.c.role.is_not(None))
+        return query
+
+    def _write(self, statement: Insert | Update) -> None:
+        try:
+            # A savepoint keeps the transaction usable after a unique violation.
+            with self._connection.begin_nested():
+                self._connection.execute(statement)
+        except IntegrityError as error:
+            if REPOSITORY_NAME_UNIQUE_INDEX in str(error.orig):
+                raise RepositoryNameTaken() from None
+            raise
+
+
+def _repository_values(repository: Repository) -> dict[str, object]:
+    return {"name": repository.name.value, "active": repository.active}
+
+
+def _to_repository(row: Row[UUID, str, bool] | Row[UUID, str, bool, str | None]) -> Repository:
+    return Repository(id=row.id, name=RepositoryName(row.name), active=row.active)
+
+
+class PostgresMembershipRepository:
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def get_role(self, repository_id: UUID, user_id: UUID) -> Role | None:
+        query = select(repository_memberships.c.role).where(
+            repository_memberships.c.repository_id == repository_id,
+            repository_memberships.c.user_id == user_id,
+        )
+        role = self._connection.execute(query).scalar_one_or_none()
+        return Role(role) if role else None
+
+    def set_role(self, repository_id: UUID, user_id: UUID, role: Role) -> None:
+        statement = pg_insert(repository_memberships).values(
+            repository_id=repository_id, user_id=user_id, role=role.value
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=[
+                repository_memberships.c.repository_id,
+                repository_memberships.c.user_id,
+            ],
+            set_={"role": statement.excluded.role},
+        )
+        self._connection.execute(statement)
+
+    def remove(self, repository_id: UUID, user_id: UUID) -> None:
+        self._connection.execute(
+            delete(repository_memberships).where(
+                repository_memberships.c.repository_id == repository_id,
+                repository_memberships.c.user_id == user_id,
+            )
+        )
+
+    def list_page(self, repository_id: UUID, *, offset: int, limit: int) -> list[Member]:
+        query = (
+            select(users.c.id, users.c.username, users.c.active, repository_memberships.c.role)
+            .select_from(
+                repository_memberships.join(users, users.c.id == repository_memberships.c.user_id)
+            )
+            .where(repository_memberships.c.repository_id == repository_id)
+            .order_by(func.lower(users.c.username), users.c.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [
+            Member(
+                user_id=row.id, username=row.username, user_active=row.active, role=Role(row.role)
+            )
+            for row in self._connection.execute(query)
+        ]
+
+    def count(self, repository_id: UUID) -> int:
+        query = (
+            select(func.count())
+            .select_from(repository_memberships)
+            .where(repository_memberships.c.repository_id == repository_id)
+        )
+        return self._connection.execute(query).scalar_one()
+
+
+_DOCUMENT_COLUMNS = tuple(documents.c)
+
+
+class PostgresDocumentRepository:
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def add(self, document: Document) -> None:
+        self._connection.execute(insert(documents).values(**_document_values(document)))
+
+    def get(self, document_id: UUID, *, for_update: bool = False) -> Document | None:
+        query = select(*_DOCUMENT_COLUMNS).where(documents.c.id == document_id)
+        if for_update:
+            query = query.with_for_update()
+        with _statement_limit():
+            row = self._connection.execute(query).one_or_none()
+        return _to_document(row) if row else None
+
+    def update_processing(self, document: Document) -> None:
+        values = _document_values(document)
+        statement = (
+            update(documents)
+            .where(documents.c.id == document.id)
+            .values({name: values[name] for name in _PROCESSING_FIELDS})
+        )
+        self._connection.execute(statement)
+
+    def list_lease_expired(self, started_before: datetime, *, limit: int) -> list[UUID]:
+        query = (
+            select(documents.c.id)
+            .select_from(
+                documents.join(repositories, repositories.c.id == documents.c.repository_id)
+            )
+            .where(
+                documents.c.processing_status == ProcessingStatus.PROCESSING.value,
+                documents.c.processing_started_at <= started_before,
+                documents.c.active,
+                repositories.c.active,
+            )
+            .order_by(documents.c.processing_started_at, documents.c.id)
+            .limit(limit)
+        )
+        return list(self._connection.execute(query).scalars())
+
+    def list_active(self, repository_id: UUID, *, offset: int, limit: int) -> list[Document]:
+        query = (
+            select(*_DOCUMENT_COLUMNS)
+            .where(documents.c.repository_id == repository_id, documents.c.active)
+            .order_by(documents.c.uploaded_at.desc(), documents.c.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [_to_document(row) for row in self._connection.execute(query)]
+
+    def count_active(self, repository_id: UUID) -> int:
+        query = (
+            select(func.count())
+            .select_from(documents)
+            .where(documents.c.repository_id == repository_id, documents.c.active)
+        )
+        return self._connection.execute(query).scalar_one()
+
+    def deactivate(self, document_id: UUID) -> bool:
+        # Waits for the row lock of a running indexing transaction (diagrams/sequence.md §10).
+        statement = (
+            update(documents)
+            .where(documents.c.id == document_id, documents.c.active == true())
+            .values(active=False)
+        )
+        return self._connection.execute(statement).rowcount == 1
+
+
+_PROCESSING_FIELDS = (
+    "processing_status",
+    "enqueue_generation",
+    "processing_attempt",
+    "recovery_count",
+    "processing_started_at",
+    "processing_step",
+    "error_message",
+)
+
+
+def _document_values(document: Document) -> dict[str, object]:
+    return {
+        "id": document.id,
+        "repository_id": document.repository_id,
+        "uploader_id": document.uploader_id,
+        "name": document.name,
+        "size_bytes": document.size_bytes,
+        "sha256": document.sha256,
+        "uploaded_at": document.uploaded_at,
+        "active": document.active,
+        "processing_status": document.processing_status.value,
+        "enqueue_generation": document.enqueue_generation,
+        "processing_attempt": document.processing_attempt,
+        "recovery_count": document.recovery_count,
+        "processing_started_at": document.processing_started_at,
+        "processing_step": document.processing_step,
+        "error_message": document.error_message,
+    }
+
+
+def _to_document(row: Row[*tuple[object, ...]]) -> Document:
+    uploaded_at = _utc(row.uploaded_at)
+    assert uploaded_at is not None  # noqa: S101  # NOT NULL column
+    return Document(
+        id=row.id,
+        repository_id=row.repository_id,
+        uploader_id=row.uploader_id,
+        name=row.name,
+        size_bytes=row.size_bytes,
+        sha256=row.sha256,
+        uploaded_at=uploaded_at,
+        active=row.active,
+        processing_status=ProcessingStatus(row.processing_status),
+        enqueue_generation=row.enqueue_generation,
+        processing_attempt=row.processing_attempt,
+        recovery_count=row.recovery_count,
+        processing_started_at=_utc(row.processing_started_at),
+        processing_step=row.processing_step,
+        error_message=row.error_message,
+    )
+
+
+class PostgresOutboxRepository:
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def add(self, job: OutboxJob) -> None:
+        self._connection.execute(
+            insert(outbox_jobs).values(
+                document_id=job.document_id,
+                enqueue_generation=job.enqueue_generation,
+                published_at=job.published_at,
+            )
+        )
+
+    def list_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        return self._unpublished(limit=limit, lock=False)
+
+    def claim_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        return self._unpublished(limit=limit, lock=True)
+
+    def _unpublished(self, *, limit: int, lock: bool) -> list[OutboxJob]:
+        query = (
+            select(outbox_jobs)
+            .where(outbox_jobs.c.published_at.is_(None))
+            .order_by(outbox_jobs.c.enqueue_generation, outbox_jobs.c.document_id)
+            .limit(limit)
+        )
+        if lock:
+            query = query.with_for_update(skip_locked=True)
+        return [
+            OutboxJob(
+                document_id=row.document_id,
+                enqueue_generation=row.enqueue_generation,
+                published_at=_utc(row.published_at),
+            )
+            for row in self._connection.execute(query)
+        ]
+
+    def mark_published(self, job: ProcessingJob, published_at: datetime) -> None:
+        self._connection.execute(
+            update(outbox_jobs)
+            .where(
+                outbox_jobs.c.document_id == job.document_id,
+                outbox_jobs.c.enqueue_generation == job.enqueue_generation,
+            )
+            .values(published_at=published_at)
+        )
+
+    def delete_published_before(self, cutoff: datetime, *, limit: int) -> int:
+        key = tuple_(outbox_jobs.c.document_id, outbox_jobs.c.enqueue_generation)
+        batch = (
+            select(outbox_jobs.c.document_id, outbox_jobs.c.enqueue_generation)
+            .where(outbox_jobs.c.published_at < cutoff)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        result = self._connection.execute(delete(outbox_jobs).where(key.in_(batch)))
+        return result.rowcount
+
+
+class PostgresChunkRepository:
+    """Chunks with their text-search vectors (ADR-0009)."""
+
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def replace(self, document_id: UUID, new_chunks: Sequence[Chunk]) -> None:
+        if any(chunk.document_id != document_id for chunk in new_chunks):
+            raise ValueError("every chunk must belong to the document")
+        with _statement_limit():
+            self._replace(document_id, new_chunks)
+
+    def _replace(self, document_id: UUID, new_chunks: Sequence[Chunk]) -> None:
+        self._connection.execute(delete(chunks).where(chunks.c.document_id == document_id))
+        if not new_chunks:
+            return
+        # Bind parameter names differ from the column names, which SQLAlchemy reserves.
+        config = cast(bindparam("p_config"), REGCONFIG)
+        statement = insert(chunks).values(
+            id=bindparam("p_id"),
+            document_id=bindparam("p_document_id"),
+            seq=bindparam("p_seq"),
+            page=bindparam("p_page"),
+            text=bindparam("p_text"),
+            headings=bindparam("p_headings"),
+            text_search_config=bindparam("p_config"),
+            tsv=func.to_tsvector(config, bindparam("p_text")),
+            tsv_simple=func.to_tsvector(cast("simple", REGCONFIG), bindparam("p_text")),
+        )
+        self._connection.execute(
+            statement,
+            [
+                {
+                    "p_id": chunk.id,
+                    "p_document_id": chunk.document_id,
+                    "p_seq": chunk.seq,
+                    "p_page": chunk.page,
+                    "p_text": chunk.text,
+                    "p_headings": list(chunk.headings),
+                    "p_config": chunk.text_search_config.value,
+                }
+                for chunk in new_chunks
+            ],
+        )
+
+    def list_for_document(self, document_id: UUID) -> list[Chunk]:
+        query = (
+            select(
+                chunks.c.id,
+                chunks.c.document_id,
+                chunks.c.seq,
+                chunks.c.page,
+                chunks.c.text,
+                chunks.c.headings,
+                chunks.c.text_search_config,
+            )
+            .where(chunks.c.document_id == document_id)
+            .order_by(chunks.c.seq)
+        )
+        return [
+            Chunk(
+                id=row.id,
+                document_id=row.document_id,
+                seq=row.seq,
+                page=row.page,
+                text=row.text,
+                headings=tuple(row.headings),
+                text_search_config=TextSearchConfig(row.text_search_config),
+            )
+            for row in self._connection.execute(query)
+        ]
+
+
+_OUTCOMES = {
+    "committed": TransactionOutcome.COMMITTED,
+    "aborted": TransactionOutcome.ABORTED,
+    "in progress": TransactionOutcome.IN_PROGRESS,
+}
+
+
+class PostgresTransactionStatus:
+    """Reads ``pg_xact_status`` over a new connection (ADR-0012)."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def outcome(self, transaction_id: str) -> TransactionOutcome:
+        try:
+            with self._engine.connect() as connection:
+                status = connection.execute(
+                    text("SELECT pg_xact_status(CAST(:id AS xid8))"), {"id": transaction_id}
+                ).scalar_one_or_none()
+        except SQLAlchemyError as error:
+            # Only the error type: messages can contain connection details.
+            logger.warning("Transaction status check failed: %s", type(error).__name__)
+            return TransactionOutcome.UNKNOWN
+        return _OUTCOMES.get(str(status), TransactionOutcome.UNKNOWN)

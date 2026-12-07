@@ -132,7 +132,7 @@ C4Component
   Rel(consumer, runner, "Runs")
   Rel(runner, pg, "pending → processing → indexed | failed", "SQL")
   Rel(runner, extract, "1. extract and chunk, until the deadline")
-  Rel(extract, s3, "Reads original", "S3")
+  Rel(runner, s3, "Reads original into a temporary file", "S3")
   Rel(extract, chunker, "Converted document")
   Rel(chunker, runner, "Chunks (text, page, headings)")
   Rel(runner, embed, "2. embed", "HTTP")

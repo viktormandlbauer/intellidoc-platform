@@ -1,6 +1,7 @@
 """Metadata store in PostgreSQL (ADR-0009), via SQLAlchemy Core."""
 
 import logging
+from collections.abc import Collection
 from types import TracebackType
 from typing import Self
 from uuid import UUID
@@ -18,9 +19,17 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError, SQLAlchemyError
 
+from intellidoc_platform.adapters.outbound.postgres.documents import (
+    PostgresChunkRepository,
+    PostgresDocumentRepository,
+    PostgresMembershipRepository,
+    PostgresOutboxRepository,
+    PostgresRepositoryCatalog,
+)
 from intellidoc_platform.adapters.outbound.postgres.tables import USERNAME_UNIQUE_INDEX, users
+from intellidoc_platform.application.ports import CommitOutcomeUnknown
 from intellidoc_platform.domain.errors import UsernameTaken
 from intellidoc_platform.domain.users import User, Username
 
@@ -107,6 +116,12 @@ class PostgresUserRepository:
     def count(self) -> int:
         return self._connection.execute(select(func.count()).select_from(users)).scalar_one()
 
+    def get_usernames(self, user_ids: Collection[UUID]) -> dict[UUID, str]:
+        if not user_ids:
+            return {}
+        query = select(users.c.id, users.c.username).where(users.c.id.in_(list(user_ids)))
+        return {row.id: row.username for row in self._connection.execute(query)}
+
     def add(self, user: User) -> None:
         self._write(insert(users).values(id=user.id, **_values(user)))
 
@@ -135,22 +150,59 @@ class PostgresUserRepository:
             raise
 
 
+class _Repositories:
+    """The repositories of one unit of work, all on its connection."""
+
+    def __init__(self, connection: Connection) -> None:
+        self.users = PostgresUserRepository(connection)
+        self.repositories = PostgresRepositoryCatalog(connection)
+        self.memberships = PostgresMembershipRepository(connection)
+        self.documents = PostgresDocumentRepository(connection)
+        self.outbox = PostgresOutboxRepository(connection)
+        self.chunks = PostgresChunkRepository(connection)
+
+
 class PostgresUnitOfWork:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
         self._connection: Connection | None = None
-        self._users: PostgresUserRepository | None = None
+        self._repos: _Repositories | None = None
+        self._transaction_id: str | None = None
 
     @property
     def users(self) -> PostgresUserRepository:
-        if self._users is None:
+        return self._active().users
+
+    @property
+    def repositories(self) -> PostgresRepositoryCatalog:
+        return self._active().repositories
+
+    @property
+    def memberships(self) -> PostgresMembershipRepository:
+        return self._active().memberships
+
+    @property
+    def documents(self) -> PostgresDocumentRepository:
+        return self._active().documents
+
+    @property
+    def outbox(self) -> PostgresOutboxRepository:
+        return self._active().outbox
+
+    @property
+    def chunks(self) -> PostgresChunkRepository:
+        return self._active().chunks
+
+    def _active(self) -> _Repositories:
+        if self._repos is None:
             raise RuntimeError("The unit of work is not active.")
-        return self._users
+        return self._repos
 
     def __enter__(self) -> Self:
         self._connection = self._engine.connect()
         self._connection.begin()
-        self._users = PostgresUserRepository(self._connection)
+        self._repos = _Repositories(self._connection)
+        self._transaction_id = None
         return self
 
     def __exit__(
@@ -160,12 +212,42 @@ class PostgresUnitOfWork:
         tb: TracebackType | None,
     ) -> None:
         if self._connection is not None:
-            self._connection.rollback()
-            self._connection.close()
+            try:
+                self._connection.rollback()
+            finally:
+                self._connection.close()
         self._connection = None
-        self._users = None
+        self._repos = None
+
+    def transaction_id(self) -> str:
+        if self._connection is None:
+            raise RuntimeError("The unit of work is not active.")
+        if self._transaction_id is None:
+            self._transaction_id = str(
+                self._connection.execute(text("SELECT pg_current_xact_id()")).scalar_one()
+            )
+        return self._transaction_id
+
+    def limit_statements(self, seconds: float) -> None:
+        if self._connection is None:
+            raise RuntimeError("The unit of work is not active.")
+        milliseconds = max(1, int(seconds * 1000))
+        # Local to the transaction; SET does not take bind parameters, set_config does.
+        self._connection.execute(
+            text("SELECT set_config('statement_timeout', :value, true)"),
+            {"value": str(milliseconds)},
+        )
 
     def commit(self) -> None:
         if self._connection is None:
             raise RuntimeError("The unit of work is not active.")
-        self._connection.commit()
+        try:
+            self._connection.commit()
+        except DBAPIError as error:
+            # A lost connection leaves the outcome open: the server may have committed, or may
+            # still commit. Errors the server reported mean the transaction rolled back.
+            lost = error.connection_invalidated or isinstance(error, OperationalError)
+            if self._transaction_id is not None and lost:
+                logger.warning("Connection lost while committing: %s", type(error).__name__)
+                raise CommitOutcomeUnknown(self._transaction_id) from None
+            raise

@@ -1,16 +1,19 @@
 """The migrations apply, roll back and re-apply cleanly on PostgreSQL."""
 
 import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
 from sqlalchemy import Engine, inspect
 
 from intellidoc_platform.adapters.outbound.postgres import migrations_runner
+from intellidoc_platform.adapters.outbound.postgres.tables import metadata
 
 pytestmark = pytest.mark.postgres
 
 
 def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: Engine) -> None:
     migrations_runner.downgrade(postgres_url, "base")
-    assert "users" not in inspect(postgres_engine).get_table_names()
+    assert set(inspect(postgres_engine).get_table_names()) <= {"alembic_version"}
 
     migrations_runner.upgrade(postgres_url)
     columns = {c["name"] for c in inspect(postgres_engine).get_columns("users")}
@@ -22,3 +25,24 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
         "is_global_admin",
         "token_version",
     }
+    assert set(inspect(postgres_engine).get_table_names()) == {
+        "alembic_version",
+        "users",
+        "repositories",
+        "repository_memberships",
+        "documents",
+        "outbox_jobs",
+        "chunks",
+    }
+    chunk_columns = {c["name"] for c in inspect(postgres_engine).get_columns("chunks")}
+    # No embedding column until the embedding model is chosen (C-2, ADR-0009).
+    assert "embedding" not in chunk_columns
+
+
+def test_migrations_match_the_table_definitions(postgres_engine: Engine) -> None:
+    """tables.py, used by the queries, describes the schema the migrations create."""
+    with postgres_engine.connect() as connection:
+        context = MigrationContext.configure(connection)
+        differences = compare_metadata(context, metadata)
+
+    assert differences == []
