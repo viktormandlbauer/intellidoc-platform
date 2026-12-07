@@ -45,3 +45,4 @@ Conventions that are easy to change (logging library, endpoint naming, linting) 
 | [0013](0013-build-web-client-with-react-typescript-and-vite.md) | Build the web client as a React, TypeScript and Vite single-page app | proposed | – |
 | [0014](0014-use-bge-m3-as-embedding-model.md) | Use BAAI/bge-m3 as the embedding model | proposed | C-2 (provisionally) |
 | [0015](0015-use-qwen3-4b-instruct-as-local-answer-model.md) | Use Qwen3-4B-Instruct-2507 on a llama.cpp server as the local answer model | proposed | – |
+| [0016](0016-use-caddy-as-reverse-proxy.md) | Use Caddy as the reverse proxy | proposed | assumption A-4 |

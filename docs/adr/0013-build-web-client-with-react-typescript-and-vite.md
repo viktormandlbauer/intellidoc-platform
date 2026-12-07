@@ -19,7 +19,7 @@ Which technology should the web client use, and how is it connected to the API?
 * Authentication uses the existing tokens: login returns a token with a lifetime of 60 minutes and no refresh (REQ-AUT-1, ADR-0004); every other request without valid authentication gets 401 (REQ-AUT-2).
 * The main workflows are supported: upload of PDFs up to 50 MB (REQ-DOC-1), processing status that changes in the background (REQ-ING-2), paginated search hits with page and excerpt (REQ-SRCH-3), download (REQ-DOC-5), answers with page-level sources that may take up to 60 s (REQ-ANS-1, NFR-9), and the administration of US-1…US-4.
 * No passwords or tokens in logs and only TLS for external traffic (NFR-4); the client does not weaken this.
-* The client keeps no state on the server and is deployed as one more container or static files behind the reverse proxy (A-4, A-7).
+* The client keeps no state on the server and is deployed as one more container or static files behind the reverse proxy ([ADR-0016](0016-use-caddy-as-reverse-proxy.md), A-7).
 * Small team, one semester: a mainstream toolchain with good documentation, and no change to the Python code base or its structure.
 
 ## Considered Options
@@ -36,7 +36,7 @@ Chosen option: "React with TypeScript and Vite, as a static single-page app", be
 
 * **Location and build:** the client lives in `web/` in this repository.
   A multi-stage Docker build runs `npm ci` and `vite build` and produces static files; no Node.js process runs in production.
-* **Serving:** the reverse proxy (A-4) serves the static files at `/` and forwards `/api/v1`, `/openapi.json` and `/docs` to the API.
+* **Serving:** the Caddy reverse proxy ([ADR-0016](0016-use-caddy-as-reverse-proxy.md)) serves the static files at `/` and forwards `/api/v1`, `/openapi.json` and `/docs` to the API.
   Client and API share one origin, so the API needs no CORS configuration and the TLS setup stays in one place (NFR-4).
   In development, the Vite dev server forwards `/api` to the API on `localhost`.
 * **API client:** TypeScript types are generated from `/openapi.json` with `openapi-typescript`; requests go through `openapi-fetch`.
