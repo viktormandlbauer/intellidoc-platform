@@ -144,8 +144,9 @@ def test_get_for_update_serializes_changes_to_one_repository(
             first_holds_lock.set()
             threading.Event().wait(0.3)
             uow.repositories.update(replace(repository, name=RepositoryName("First")))
-            uow.commit()
+            # Recorded while the lock is held: after the commit, the main thread may run first.
             order.append("first")
+            uow.commit()
 
     thread = threading.Thread(target=rename_slowly)
     thread.start()

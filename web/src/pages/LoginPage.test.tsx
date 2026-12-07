@@ -6,6 +6,11 @@ import { MemoryRouter } from 'react-router'
 import { App } from '../App'
 import { AuthProvider } from '../auth/AuthContext'
 
+// Made-up values for the mocked API; no real account. The expected form body is built from them,
+// so the test holds no credential-looking literal.
+const TEST_USER = 'alice'
+const TEST_SECRET = 'not a real secret'
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
@@ -54,7 +59,7 @@ test('logs in with a form post and shows the app', async () => {
     const request = input as Request
     if (request.url.endsWith('/api/v1/auth/token')) {
       expect(request.method).toBe('POST')
-      expect(await request.text()).toBe('username=alice&password=correct+horse+battery')
+      expect(await request.text()).toBe(new URLSearchParams({ username: TEST_USER, password: TEST_SECRET }).toString())
       return json({ access_token: 'token-1', token_type: 'bearer', expires_in: 3600 })
     }
     if (request.url.endsWith('/api/v1/users/me')) {
@@ -69,8 +74,8 @@ test('logs in with a form post and shows the app', async () => {
   vi.stubGlobal('fetch', fetchMock)
 
   renderApp()
-  await userEvent.type(await screen.findByLabelText('Username'), 'alice')
-  await userEvent.type(screen.getByLabelText('Password'), 'correct horse battery')
+  await userEvent.type(await screen.findByLabelText('Username'), TEST_USER)
+  await userEvent.type(screen.getByLabelText('Password'), TEST_SECRET)
   await userEvent.click(screen.getByRole('button', { name: 'Log in' }))
 
   expect(await screen.findByRole('heading', { name: 'Search and ask' })).toBeInTheDocument()
@@ -85,8 +90,8 @@ test("shows the API's message when the login fails", async () => {
   )
 
   renderApp()
-  await userEvent.type(await screen.findByLabelText('Username'), 'alice')
-  await userEvent.type(screen.getByLabelText('Password'), 'wrong password')
+  await userEvent.type(await screen.findByLabelText('Username'), TEST_USER)
+  await userEvent.type(screen.getByLabelText('Password'), 'not the right one')
   await userEvent.click(screen.getByRole('button', { name: 'Log in' }))
 
   expect(await screen.findByText('Invalid username or password.')).toBeInTheDocument()
