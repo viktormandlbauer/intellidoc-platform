@@ -20,6 +20,7 @@ This document records where AI was used in phase 1 (requirements) and phase 2 (a
 | 8 | Resolving the design gaps found in 7 | Whole repository | Rules for job lifecycle, timeout, search result contract, answer relevance and upload; ADR-0012; requirement changes | *To be completed*; see 8.3 |
 | 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.5 |
 | 10 | Phase 2 project skeleton: Compose, migrations, bootstrap, login and user management | `CONTRIBUTING.md`, `mvp.md` §7, ADR-0002, ADR-0004, ERD, US-1, US-2 | Python package, tests, Compose stack, CI workflow, doc updates | *To be completed*; see 10.5 |
+| 11 | Choice of a front-end framework and ADR draft for a web client | Repository docs (`mvp.md`, `architecture.md`, ADR-0002, ADR-0004) | Comparison of front-end options; ADR-0013 (proposed) | *To be completed*; see 11.4 |
 
 ## 1. Review of the first draft
 
@@ -391,7 +392,40 @@ Prompts: `Add a version prefix. Password length is 12-256. usernames in ASCII on
 - Do we accept the choices in 10.3, especially the port naming and the bootstrap rule?
 - Is the code readable for every team member, and is the test split (unit, contract, integration) clear?
 
-## 11. Lessons learned [Team]
+## 11. Front-end framework and web client ADR
+
+**Tool:** Claude Code (Anthropic), December 2026.
+
+### 11.1 Prompt
+
+```text
+what frontend framework would be suitable?
+```
+
+Follow-up: `pick React + TypeScript + Vite for the ADR draft`.
+
+### 11.2 Result (summary)
+
+- **Scope reminder:** the AI pointed out that `mvp.md` §5 excludes a graphical interface and that ADR-0002 chose one language to keep the toolchain small, so a web client changes the scope.
+- **Options compared:** React with TypeScript and Vite, Svelte, Jinja2 with HTMX inside the API, Streamlit or NiceGUI, and keeping Swagger UI.
+- **ADR-0013 (proposed):** a static single-page app in `web/`, served by the reverse proxy on the same origin as the API, with types generated from `/openapi.json`, TanStack Query for status polling, the token in `sessionStorage` and pdf.js for opening a hit at its page.
+
+### 11.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Scope | A web client is added at all | `mvp.md` §5 excludes it; the semester plan may not have room |
+| Token storage | `sessionStorage` with a Content Security Policy | Readable by injected scripts; an HttpOnly cookie would need CSRF protection and a change to ADR-0004 |
+| Libraries | `openapi-typescript`, `openapi-fetch`, TanStack Query, `react-pdf`, Playwright | Conventions, but they shape how the team writes the client |
+| Same origin | The reverse proxy serves the client and the API | Depends on the reverse proxy product, which is not chosen yet (A-4) |
+
+### 11.4 [Team assessment]
+
+- Do we want a web client this semester, and if so, after which Musts?
+- Does the team accept a second language and toolchain?
+- Is the token storage acceptable, given NFR-4?
+
+## 12. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?
