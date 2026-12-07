@@ -1,8 +1,8 @@
 # Services of architecture.md §3. Configuration comes from .env (copy .env.example).
 # ${VAR:?} marks variables that must be set in .env; Compose stops with an error otherwise.
 #
-# Phase 4 runs PostgreSQL, RustFS, RabbitMQ, the one-shot migration job, the API (with the
-# outbox relay), the processing worker and the embedding service.
+# PostgreSQL, RustFS, RabbitMQ, the one-shot migration job, the API (with the outbox relay and
+# search), the processing worker and the embedding service.
 # Planned in later phases (mvp.md §7), not defined yet:
 #   answer-model    local answer model service (ADR-0010)   phase 5
 #   proxy           reverse proxy with TLS (A-4)            phase 6
@@ -110,6 +110,12 @@ services:
       INTELLIDOC_MAX_UPLOAD_BYTES: ${INTELLIDOC_MAX_UPLOAD_BYTES:-52428800}
       INTELLIDOC_OUTBOX_POLL_SECONDS: ${INTELLIDOC_OUTBOX_POLL_SECONDS:-1}
       INTELLIDOC_OUTBOX_RETENTION_DAYS: ${INTELLIDOC_OUTBOX_RETENTION_DAYS:-7}
+      # Search embeds queries; without an answer in time it searches lexically (ADR-0009), so
+      # the API does not wait for the embedding service to start.
+      INTELLIDOC_EMBEDDING_URL: http://embedding:80
+      INTELLIDOC_SEARCH_EMBEDDING_TIMEOUT_SECONDS: ${INTELLIDOC_SEARCH_EMBEDDING_TIMEOUT_SECONDS:-1}
+      INTELLIDOC_SEARCH_CANDIDATES: ${INTELLIDOC_SEARCH_CANDIDATES:-100}
+      INTELLIDOC_SEARCH_MIN_SIMILARITY: ${INTELLIDOC_SEARCH_MIN_SIMILARITY:-0.5}
       INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
     ports:
       # Plain HTTP for local use; TLS is terminated by the reverse proxy (planned, A-4).
@@ -161,7 +167,7 @@ services:
     restart: unless-stopped
 
   # BAAI/bge-m3 served by text-embeddings-inference on CPU (ADR-0014); the model is in the image.
-  # Not published: only the worker (and in phase 5 the API) call it.
+  # Not published: only the worker (passages) and the API (search queries) call it.
   embedding:
     image: intellidoc-embedding:local
     build:

@@ -12,6 +12,7 @@ from intellidoc_platform.adapters.inbound.http.app import create_app as create_h
 from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
 from intellidoc_platform.adapters.outbound.auth.argon2_hasher import Argon2PasswordHasher
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
+from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
 from intellidoc_platform.adapters.outbound.pdf.pdfium_validator import PdfiumValidator
 from intellidoc_platform.adapters.outbound.postgres.documents import PostgresTransactionStatus
 from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
@@ -20,11 +21,13 @@ from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
     create_database_engine,
 )
 from intellidoc_platform.adapters.outbound.queue.rabbitmq import RabbitMqJobPublisher
+from intellidoc_platform.adapters.outbound.search.postgres_index import PostgresSearchIndex
 from intellidoc_platform.adapters.outbound.system.clock import SystemClock
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.processing import OutboxRelay
 from intellidoc_platform.application.repositories import RepositoryManagement
+from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.bootstrap.background import PeriodicTask
 from intellidoc_platform.bootstrap.config import ApiSettings, broker, object_store
@@ -51,6 +54,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         clock=clock,
         unit_of_work=unit_of_work,
     )
+    embedder = TeiEmbedder(settings.embedding_url, model=settings.embedding_model)
     services = ApiServices(
         authenticator=tokens,
         clock=clock,
@@ -65,6 +69,14 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
             PostgresTransactionStatus(engine),
             clock,
             max_upload_bytes=settings.max_upload_bytes,
+        ),
+        search=DocumentSearch(
+            unit_of_work,
+            PostgresSearchIndex(
+                engine, embedding_model=settings.embedding_model, ranking=settings.ranking()
+            ),
+            embedder,
+            embedding_timeout=settings.search_embedding_timeout_seconds,
         ),
         upload_temp_dir=settings.upload_temp_dir,
     )
@@ -88,6 +100,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         for task in tasks:
             task.stop()
         publisher.close()
+        embedder.close()
         engine.dispose()
 
     return create_http_app(services, on_startup=start, on_shutdown=stop)
