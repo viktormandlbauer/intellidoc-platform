@@ -75,6 +75,33 @@ class LastGlobalAdmin(Conflict):
         super().__init__("The last active Global Admin cannot be deactivated or demoted.")
 
 
+class RepositoryNameTaken(Conflict):
+    """Another active repository already has this name (case-insensitive, REQ-REP-1, AC-3.2)."""
+
+    code = "repository_name_taken"
+
+    def __init__(self) -> None:
+        super().__init__("An active repository with this name already exists.")
+
+
+class DocumentTooLarge(DomainError):
+    """An upload exceeds the configured maximum size (REQ-DOC-1, AC-5.3)."""
+
+    code = "document_too_large"
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(f"The document exceeds the maximum size of {max_bytes} bytes.")
+
+
+class UnsupportedDocument(DomainError):
+    """An upload is not a PDF that opens without a password (REQ-DOC-2, AC-5.2)."""
+
+    code = "unsupported_document"
+
+    def __init__(self) -> None:
+        super().__init__("The file is not a valid PDF, or it cannot be opened without a password.")
+
+
 class ServiceUnavailable(DomainError):
     """A service the operation depends on, e.g. the database, cannot be reached."""
 

@@ -1,10 +1,9 @@
 # Services of architecture.md §3. Configuration comes from .env (copy .env.example).
 # ${VAR:?} marks variables that must be set in .env; Compose stops with an error otherwise.
 #
-# Phase 2 runs PostgreSQL, the one-shot migration job and the API.
+# Phase 3 runs PostgreSQL, RustFS, the one-shot migration job and the API.
 # Planned in later phases (mvp.md §7), not defined yet:
-#   rabbitmq        job queue (ADR-0007)                    phase 3/4
-#   rustfs          object storage for originals (ADR-0011) phase 3
+#   rabbitmq        job queue (ADR-0007)                    phase 4
 #   worker          processing worker, same image as api    phase 4
 #   embedding       embedding service (C-2)                 phase 4
 #   answer-model    local answer model service (ADR-0010)   phase 5
@@ -17,6 +16,13 @@ x-app: &app
   build:
     context: .
     dockerfile: docker/app.Dockerfile
+
+# S3 connection of the API and the migration job to RustFS (ADR-0011).
+x-object-store: &object-store
+  INTELLIDOC_S3_ENDPOINT_URL: http://rustfs:9000
+  INTELLIDOC_S3_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?}
+  INTELLIDOC_S3_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?}
+  INTELLIDOC_S3_BUCKET: ${INTELLIDOC_S3_BUCKET:-intellidoc}
 
 services:
   postgres:
@@ -35,11 +41,30 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # Applies the migrations and bootstraps the first Global Admin, then exits.
+  # Object storage for the originals (ADR-0011), reached by the API over the S3 API.
+  # Not published on the host; its console is not used.
+  rustfs:
+    image: rustfs/rustfs:1.0.6
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?}
+      # Empty: logs go to stdout (docker compose logs) instead of a file in the container.
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Applies the migrations, creates the bucket and bootstraps the first Global Admin, then exits.
   migrate:
     <<: *app
     command: ["python", "-m", "intellidoc_platform.bootstrap.migrate"]
     environment:
+      <<: *object-store
       INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
       INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME: ${INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME:-}
       INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD: ${INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD:-}
@@ -47,14 +72,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     restart: "no"
 
   api:
     <<: *app
     environment:
+      <<: *object-store
       INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
       INTELLIDOC_JWT_SECRET: ${INTELLIDOC_JWT_SECRET:?}
       INTELLIDOC_TOKEN_LIFETIME_MINUTES: ${INTELLIDOC_TOKEN_LIFETIME_MINUTES:-60}
+      INTELLIDOC_MAX_UPLOAD_BYTES: ${INTELLIDOC_MAX_UPLOAD_BYTES:-52428800}
       INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
     ports:
       # Plain HTTP for local use; TLS is terminated by the reverse proxy (planned, A-4).
@@ -62,6 +91,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      rustfs:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -94,5 +125,26 @@ services:
       timeout: 5s
       retries: 15
 
+  # Throwaway RustFS for the ObjectStore contract tests; started only with --profile test:
+  #   docker compose --profile test up -d rustfs-test
+  # INTELLIDOC_TEST_S3_ENDPOINT_URL=http://127.0.0.1:9002 (credentials below)
+  rustfs-test:
+    image: rustfs/rustfs:1.0.6
+    profiles: [test]
+    environment:
+      RUSTFS_ACCESS_KEY: intellidoc-test  # not a secret: test data only, reachable from localhost only
+      RUSTFS_SECRET_KEY: intellidoc-test-secret
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+    ports:
+      - "127.0.0.1:9002:9000"
+    tmpfs:
+      - /data:uid=10001,gid=10001
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
 volumes:
   postgres-data:
+  rustfs-data:

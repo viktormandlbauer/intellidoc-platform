@@ -7,10 +7,12 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.20.1",
     "argon2-cffi>=25.1.0",
+    "boto3>=1.44.19",
     "fastapi>=0.165.2",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.4",
     "pyjwt>=2.15.1",
+    "pypdfium2>=5.15.2",
     "python-multipart>=0.0.34",
     "sqlalchemy>=2.1.10",
     "uvicorn[standard]>=0.55.0",
@@ -25,10 +27,12 @@ packages = ["src/intellidoc_platform"]
 
 [dependency-groups]
 dev = [
+    "boto3-stubs[s3]>=1.44.19",
     "httpx2>=2.18.0",
     "import-linter>=2.17",
     "mypy>=2.4.1",
     "openapi-spec-validator>=0.9.0",
+    "pypdf>=7.3.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
@@ -67,6 +71,11 @@ python_version = "3.13"
 mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+# pypdfium2 ships no type information; it is used in one small adapter only.
+module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -78,6 +87,7 @@ addopts = ["--import-mode=importlib", "--strict-markers"]
 pythonpath = ["."]
 markers = [
     "postgres: needs a PostgreSQL database (INTELLIDOC_TEST_DATABASE_URL)",
+    "s3: needs an S3-compatible store such as RustFS (INTELLIDOC_TEST_S3_ENDPOINT_URL)",
 ]
 
 # Dependency rule of the ports-and-adapters structure (CONTRIBUTING.md).
@@ -113,11 +123,15 @@ source_modules = [
 forbidden_modules = [
     "alembic",
     "argon2",
+    "boto3",
+    "botocore",
     "fastapi",
     "jwt",
     "psycopg",
     "pydantic",
     "pydantic_settings",
+    "pypdfium2",
+    "python_multipart",
     "sqlalchemy",
     "starlette",
     "uvicorn",

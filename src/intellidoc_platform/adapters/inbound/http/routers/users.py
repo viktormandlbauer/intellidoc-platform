@@ -1,12 +1,12 @@
 """User management by a Global Admin (US-2)."""
 
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Request, Response, status
 
 from intellidoc_platform.adapters.inbound.http.dependencies import CurrentPrincipal, Services
 from intellidoc_platform.adapters.inbound.http.errors import error_responses
+from intellidoc_platform.adapters.inbound.http.pagination import DEFAULT_PAGE_SIZE, Limit, Offset
 from intellidoc_platform.adapters.inbound.http.schemas import (
     UserCreate,
     UserListResponse,
@@ -15,9 +15,6 @@ from intellidoc_platform.adapters.inbound.http.schemas import (
 )
 
 router = APIRouter(prefix="/users", tags=["users"])
-
-DEFAULT_PAGE_SIZE = 50
-MAX_PAGE_SIZE = 200
 
 
 @router.post(
@@ -52,8 +49,8 @@ def create_user(
 def list_users(
     principal: CurrentPrincipal,
     services: Services,
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    offset: Offset = 0,
+    limit: Limit = DEFAULT_PAGE_SIZE,
 ) -> UserListResponse:
     """All users, active and inactive, ordered by username."""
     page = services.users.list_page(principal, offset=offset, limit=limit)

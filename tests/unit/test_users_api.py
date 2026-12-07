@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from tests.helpers import PASSWORD
-from tests.unit.conftest import Api
+from tests.unit.conftest import BASE_USERS, Api
 
 NEW_PASSWORD = "frank-has-a-long-password"
 
@@ -24,7 +24,7 @@ def test_ac_1_3_create_user_without_token_returns_401(api: Api) -> None:
     assert response.status_code == 401
     assert response.headers["WWW-Authenticate"] == "Bearer"
     _assert_error(response.json(), "unauthenticated")
-    assert len(api.store.users) == 3
+    assert len(api.store.users) == len(BASE_USERS)
 
 
 def test_ac_1_3_create_user_with_invalid_body_and_no_token_returns_401(api: Api) -> None:
@@ -87,7 +87,7 @@ def test_ac_2_2_reader_cannot_create_users(api: Api) -> None:
 
     assert response.status_code == 403
     _assert_error(response.json(), "forbidden")
-    assert len(api.store.users) == 3
+    assert len(api.store.users) == len(BASE_USERS)
 
 
 @pytest.mark.parametrize(
@@ -108,7 +108,6 @@ def test_only_global_admin_manages_users(api: Api, method: str, path_template: s
 
 
 def test_ac_2_3_deactivated_user_is_rejected_from_next_request_and_login(api: Api) -> None:
-    # The part "D1 remains listed with bob as uploader" needs documents and follows in phase 3.
     bob = api.headers("bob")
     assert api.client.get("/users/me", headers=bob).status_code == 200
 
@@ -123,6 +122,11 @@ def test_ac_2_3_deactivated_user_is_rejected_from_next_request_and_login(api: Ap
     login = api.client.post("/auth/token", data={"username": "bob", "password": PASSWORD})
     assert login.status_code == 401
     assert not api.stored("bob").active
+    listing = api.client.get(
+        f"/repositories/{api.repositories['R1'].id}/documents", headers=api.headers("carol")
+    ).json()
+    d1 = next(d for d in listing["items"] if d["id"] == str(api.documents["D1"].id))
+    assert d1["uploader"] == {"id": str(api.users["bob"].id), "username": "bob"}
 
 
 def test_ac_2_4_last_global_admin_cannot_be_deactivated(api: Api) -> None:
@@ -195,9 +199,9 @@ def test_list_users_is_paginated_and_ordered(api: Api) -> None:
     first = api.client.get("/users", params={"limit": 2}, headers=admin).json()
     second = api.client.get("/users", params={"offset": 2, "limit": 2}, headers=admin).json()
 
-    assert [u["username"] for u in first["items"]] == ["admin", "bob"]
-    assert [u["username"] for u in second["items"]] == ["carol"]
-    assert first["total"] == second["total"] == 3
+    assert [u["username"] for u in first["items"]] == ["admin", "alice"]
+    assert [u["username"] for u in second["items"]] == ["bob", "carol"]
+    assert first["total"] == second["total"] == len(BASE_USERS)
     assert (first["offset"], first["limit"]) == (0, 2)
 
 

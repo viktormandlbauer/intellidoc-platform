@@ -4,6 +4,8 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import MIN_SECRET_BYTES
+from intellidoc_platform.adapters.outbound.storage.s3 import S3ObjectStore
+from intellidoc_platform.application.documents import DEFAULT_MAX_UPLOAD_BYTES
 
 
 class _Settings(BaseSettings):
@@ -15,11 +17,33 @@ class _Settings(BaseSettings):
     log_level: str = "INFO"
 
 
-class ApiSettings(_Settings):
+class _ObjectStoreSettings(_Settings):
+    """The S3 API of the object store for originals (ADR-0011)."""
+
+    s3_endpoint_url: str = Field(description="e.g. http://rustfs:9000")
+    s3_access_key_id: SecretStr
+    s3_secret_access_key: SecretStr
+    s3_bucket: str = "intellidoc"
+    s3_region: str = "us-east-1"
+
+
+class ApiSettings(_ObjectStoreSettings):
     jwt_secret: SecretStr = Field(min_length=MIN_SECRET_BYTES)
     token_lifetime_minutes: int = Field(default=60, ge=1)
+    max_upload_bytes: int = Field(default=DEFAULT_MAX_UPLOAD_BYTES, ge=1)
+    upload_temp_dir: str | None = None
 
 
-class MigrationSettings(_Settings):
+class MigrationSettings(_ObjectStoreSettings):
     bootstrap_admin_username: str | None = None
     bootstrap_admin_password: SecretStr | None = None
+
+
+def object_store(settings: _ObjectStoreSettings) -> S3ObjectStore:
+    return S3ObjectStore(
+        endpoint_url=settings.s3_endpoint_url,
+        access_key_id=settings.s3_access_key_id.get_secret_value(),
+        secret_access_key=settings.s3_secret_access_key.get_secret_value(),
+        bucket=settings.s3_bucket,
+        region=settings.s3_region,
+    )
