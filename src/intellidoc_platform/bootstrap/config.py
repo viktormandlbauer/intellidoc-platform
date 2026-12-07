@@ -1,6 +1,8 @@
 """Configuration from environment variables only (CONTRIBUTING.md); documented in .env.example."""
 
-from pydantic import Field, SecretStr
+from typing import Self
+
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import MIN_SECRET_BYTES
@@ -10,8 +12,16 @@ from intellidoc_platform.adapters.outbound.queue.rabbitmq import (
     RabbitMqBroker,
 )
 from intellidoc_platform.adapters.outbound.storage.s3 import S3ObjectStore
+from intellidoc_platform.application.answers import (
+    DEFAULT_ANSWER_CONCURRENCY,
+    DEFAULT_ANSWER_MIN_SIMILARITY,
+    DEFAULT_ANSWER_TIMEOUT_SECONDS,
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    AnswerLimits,
+)
 from intellidoc_platform.application.documents import DEFAULT_MAX_UPLOAD_BYTES
 from intellidoc_platform.application.search import DEFAULT_EMBEDDING_TIMEOUT_SECONDS
+from intellidoc_platform.domain.answers import PromptLimits
 from intellidoc_platform.domain.search import Ranking
 
 
@@ -59,8 +69,41 @@ class ApiSettings(_QueueSettings, _EmbeddingSettings):
     search_candidates: int = Field(default=Ranking().candidates, ge=1, le=1000)
     search_min_similarity: float = Field(default=Ranking().min_similarity, ge=-1, le=1)
 
+    # Answers (ADR-0010). The local answer model service; without a URL, answers return 503
+    # while the answer_provider setting is "local".
+    answer_model_url: str | None = Field(
+        default=None, description="e.g. http://answer-model:8080/v1"
+    )
+    answer_model: str = "qwen3-4b-instruct-2507"
+    answer_min_similarity: float = Field(default=DEFAULT_ANSWER_MIN_SIMILARITY, ge=-1, le=1)
+    answer_max_passages: int = Field(default=PromptLimits().max_passages, ge=1, le=20)
+    answer_token_budget: int = Field(default=PromptLimits().token_budget, ge=100, le=32000)
+    answer_max_output_tokens: int = Field(default=DEFAULT_MAX_OUTPUT_TOKENS, ge=1, le=4096)
+    answer_timeout_seconds: float = Field(default=DEFAULT_ANSWER_TIMEOUT_SECONDS, gt=0)
+    answer_concurrency: int = Field(default=DEFAULT_ANSWER_CONCURRENCY, ge=1, le=64)
+
+    @model_validator(mode="after")
+    def _answer_threshold_not_below_search(self) -> Self:
+        # A passage relevant for an answer must also be one search may return (ADR-0010).
+        if self.answer_min_similarity < self.search_min_similarity:
+            raise ValueError(
+                "INTELLIDOC_ANSWER_MIN_SIMILARITY must be at least INTELLIDOC_SEARCH_MIN_SIMILARITY"
+            )
+        return self
+
     def ranking(self) -> Ranking:
         return Ranking(candidates=self.search_candidates, min_similarity=self.search_min_similarity)
+
+    def answer_limits(self) -> AnswerLimits:
+        return AnswerLimits(
+            min_similarity=self.answer_min_similarity,
+            prompt=PromptLimits(
+                max_passages=self.answer_max_passages, token_budget=self.answer_token_budget
+            ),
+            max_output_tokens=self.answer_max_output_tokens,
+            timeout_seconds=self.answer_timeout_seconds,
+            concurrency=self.answer_concurrency,
+        )
 
 
 class WorkerSettings(_QueueSettings, _EmbeddingSettings):

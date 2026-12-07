@@ -10,11 +10,13 @@ from fastapi import FastAPI
 
 from intellidoc_platform.adapters.inbound.http.app import create_app as create_http_app
 from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
+from intellidoc_platform.adapters.outbound.answer.openai_chat import OpenAiChatModel
 from intellidoc_platform.adapters.outbound.auth.argon2_hasher import Argon2PasswordHasher
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
 from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
 from intellidoc_platform.adapters.outbound.pdf.pdfium_validator import PdfiumValidator
 from intellidoc_platform.adapters.outbound.postgres.documents import PostgresTransactionStatus
+from intellidoc_platform.adapters.outbound.postgres.settings import PostgresSystemSettings
 from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
     PostgresHealthProbe,
     PostgresUnitOfWork,
@@ -23,6 +25,7 @@ from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
 from intellidoc_platform.adapters.outbound.queue.rabbitmq import RabbitMqJobPublisher
 from intellidoc_platform.adapters.outbound.search.postgres_index import PostgresSearchIndex
 from intellidoc_platform.adapters.outbound.system.clock import SystemClock
+from intellidoc_platform.application.answers import QuestionAnswering
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.processing import OutboxRelay
@@ -32,6 +35,7 @@ from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.bootstrap.background import PeriodicTask
 from intellidoc_platform.bootstrap.config import ApiSettings, broker, object_store
 from intellidoc_platform.bootstrap.logs import configure_logging
+from intellidoc_platform.domain.answers import AnswerProvider
 
 # Seconds between deletions of published outbox rows older than the retention period.
 OUTBOX_CLEANUP_SECONDS = 60
@@ -55,6 +59,20 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         unit_of_work=unit_of_work,
     )
     embedder = TeiEmbedder(settings.embedding_url, model=settings.embedding_model)
+    search = DocumentSearch(
+        unit_of_work,
+        PostgresSearchIndex(
+            engine, embedding_model=settings.embedding_model, ranking=settings.ranking()
+        ),
+        embedder,
+        embedding_timeout=settings.search_embedding_timeout_seconds,
+    )
+    # Providers with a configured connection (ADR-0010); the external provider follows with US-16.
+    answer_models: dict[AnswerProvider, OpenAiChatModel] = {}
+    if settings.answer_model_url:
+        answer_models[AnswerProvider.LOCAL] = OpenAiChatModel(
+            settings.answer_model_url, model=settings.answer_model
+        )
     services = ApiServices(
         authenticator=tokens,
         clock=clock,
@@ -70,13 +88,12 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
             clock,
             max_upload_bytes=settings.max_upload_bytes,
         ),
-        search=DocumentSearch(
-            unit_of_work,
-            PostgresSearchIndex(
-                engine, embedding_model=settings.embedding_model, ranking=settings.ranking()
-            ),
-            embedder,
-            embedding_timeout=settings.search_embedding_timeout_seconds,
+        search=search,
+        answers=QuestionAnswering(
+            search,
+            PostgresSystemSettings(engine),
+            answer_models,
+            settings.answer_limits(),
         ),
         upload_temp_dir=settings.upload_temp_dir,
     )
@@ -101,6 +118,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
             task.stop()
         publisher.close()
         embedder.close()
+        for model in answer_models.values():
+            model.close()
         engine.dispose()
 
     return create_http_app(services, on_startup=start, on_shutdown=stop)

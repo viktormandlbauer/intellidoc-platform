@@ -3,7 +3,7 @@
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import Engine, inspect
+from sqlalchemy import Engine, inspect, text
 
 from intellidoc_platform.adapters.outbound.postgres import migrations_runner
 from intellidoc_platform.adapters.outbound.postgres.tables import metadata
@@ -33,6 +33,7 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
         "documents",
         "outbox_jobs",
         "chunks",
+        "system_settings",
     }
     chunk_columns = {c["name"]: c for c in inspect(postgres_engine).get_columns("chunks")}
     # BAAI/bge-m3 vectors (ADR-0014); empty for chunks indexed before the model existed.
@@ -41,6 +42,10 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
     assert "embedding_model" in chunk_columns
     indexes = {i["name"] for i in inspect(postgres_engine).get_indexes("chunks")}
     assert "ix_chunks_embedding" in indexes
+    # Answers use the local model until a Global Admin changes it (ADR-0010).
+    with postgres_engine.connect() as connection:
+        rows = connection.execute(text("SELECT name, value, updated_by FROM system_settings")).all()
+    assert [tuple(row) for row in rows] == [("answer_provider", "local", None)]
 
 
 def test_migrations_match_the_table_definitions(postgres_engine: Engine) -> None:

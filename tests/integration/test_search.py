@@ -101,6 +101,12 @@ def _set_role(
 
 @pytest.fixture(scope="module")
 def world(client: httpx2.Client, admin: dict[str, str]) -> World:
+    return build_world(client, admin)
+
+
+def build_world(client: httpx2.Client, admin: dict[str, str]) -> World:
+    """Users, repositories and indexed documents of requirements.md §3.2 with unique names; also
+    the scenario of the answer tests."""
     suffix = uuid4().hex[:8]
     term = f"2024-{secrets.randbelow(900000) + 100000}"
     usernames = {name: f"{name}-{suffix}" for name in ["alice", "bob", "carol", "dave", "erin"]}

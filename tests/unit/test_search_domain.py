@@ -84,6 +84,8 @@ def test_api_settings_carry_the_search_parameters(monkeypatch: pytest.MonkeyPatc
         "SEARCH_CANDIDATES": "50",
         "SEARCH_MIN_SIMILARITY": "0.6",
         "SEARCH_EMBEDDING_TIMEOUT_SECONDS": "0.5",
+        # The answer threshold may not be below the search minimum (ADR-0010).
+        "ANSWER_MIN_SIMILARITY": "0.6",
     }.items():
         monkeypatch.setenv(f"INTELLIDOC_{name}", value)
 
@@ -92,3 +94,24 @@ def test_api_settings_carry_the_search_parameters(monkeypatch: pytest.MonkeyPatc
     assert settings.ranking() == Ranking(candidates=50, min_similarity=0.6)
     assert settings.search_embedding_timeout_seconds == 0.5
     assert settings.embedding_model == "BAAI/bge-m3"
+    assert settings.answer_limits().min_similarity == 0.6
+
+
+def test_an_answer_threshold_below_the_search_minimum_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in {
+        "DATABASE_URL": "postgresql+psycopg://u:p@db/x",
+        "S3_ENDPOINT_URL": "http://rustfs:9000",
+        "S3_ACCESS_KEY_ID": "key",
+        "S3_SECRET_ACCESS_KEY": "secret",
+        "RABBITMQ_URL": "amqp://u:p@mq/",
+        "JWT_SECRET": "s" * 32,
+        "EMBEDDING_URL": "http://embedding:80",
+        "SEARCH_MIN_SIMILARITY": "0.6",
+        "ANSWER_MIN_SIMILARITY": "0.55",
+    }.items():
+        monkeypatch.setenv(f"INTELLIDOC_{name}", value)
+
+    with pytest.raises(ValueError, match="INTELLIDOC_ANSWER_MIN_SIMILARITY"):
+        ApiSettings()  # type: ignore[call-arg]  # values come from the environment

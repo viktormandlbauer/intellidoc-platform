@@ -10,6 +10,7 @@ from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
 from intellidoc_platform.adapters.inbound.http.errors import install_error_handlers
 from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
 from intellidoc_platform.adapters.inbound.http.routers import (
+    answers,
     auth,
     documents,
     health,
@@ -54,6 +55,7 @@ def create_app(
         documents.repository_documents,
         documents.router,
         search.router,
+        answers.router,
     ):
         app.include_router(router, prefix=API_PREFIX)
     return app

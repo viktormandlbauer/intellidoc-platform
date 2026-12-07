@@ -15,6 +15,10 @@ from intellidoc_platform.adapters.inbound.http.app import create_app
 from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
 from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
+from intellidoc_platform.adapters.outbound.memory.answers import (
+    InMemorySystemSettings,
+    RecordingAnswerModel,
+)
 from intellidoc_platform.adapters.outbound.memory.clock import ManualClock
 from intellidoc_platform.adapters.outbound.memory.health import InMemoryHealthProbe
 from intellidoc_platform.adapters.outbound.memory.metadata import (
@@ -25,12 +29,14 @@ from intellidoc_platform.adapters.outbound.memory.objects import InMemoryObjectS
 from intellidoc_platform.adapters.outbound.memory.processing import HashingEmbedder, hash_vector
 from intellidoc_platform.adapters.outbound.memory.search import InMemorySearchIndex
 from intellidoc_platform.adapters.outbound.pdf.pdfium_validator import PdfiumValidator
+from intellidoc_platform.application.answers import AnswerLimits, QuestionAnswering
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.ports import UnitOfWork
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.users import UserManagement
+from intellidoc_platform.domain.answers import AnswerProvider
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -47,6 +53,8 @@ from tests.pdfs import pdf_bytes
 ROOT = "http://testserver"
 # Small, so the size limit is cheap to exceed in tests.
 MAX_UPLOAD_BYTES = 256 * 1024
+# Answers generated at the same time (ADR-0010).
+ANSWER_CONCURRENCY = 2
 
 
 class SpyHasher:
@@ -91,6 +99,8 @@ class Api:
     search_index: InMemorySearchIndex
     embedder: HashingEmbedder
     search_metadata: SwitchableUnitOfWork
+    answer_model: RecordingAnswerModel
+    system_settings: InMemorySystemSettings
     upload_dir: Path
     users: dict[str, User]
     repositories: dict[str, Repository]
@@ -169,6 +179,9 @@ def api(tmp_path: Path) -> Iterator[Api]:
     embedder = HashingEmbedder()
     search_index = InMemorySearchIndex(store, embedding_model=embedder.model)
     search_metadata = SwitchableUnitOfWork(store)
+    search = DocumentSearch(search_metadata, search_index, embedder)
+    answer_model = RecordingAnswerModel()
+    system_settings = InMemorySystemSettings()
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()
     tokens = JwtTokens(
@@ -192,7 +205,13 @@ def api(tmp_path: Path) -> Iterator[Api]:
             clock,
             max_upload_bytes=MAX_UPLOAD_BYTES,
         ),
-        search=DocumentSearch(search_metadata, search_index, embedder),
+        search=search,
+        answers=QuestionAnswering(
+            search,
+            system_settings,
+            {AnswerProvider.LOCAL: answer_model},
+            AnswerLimits(concurrency=ANSWER_CONCURRENCY),
+        ),
         upload_temp_dir=str(upload_dir),
     )
     users = {
@@ -241,6 +260,8 @@ def api(tmp_path: Path) -> Iterator[Api]:
             search_index=search_index,
             embedder=embedder,
             search_metadata=search_metadata,
+            answer_model=answer_model,
+            system_settings=system_settings,
             upload_dir=upload_dir,
             users=users,
             repositories=repositories,

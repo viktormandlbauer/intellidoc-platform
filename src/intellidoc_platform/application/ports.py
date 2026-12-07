@@ -13,6 +13,7 @@ from typing import Protocol, Self
 from uuid import UUID
 
 from intellidoc_platform.domain.access import RepositoryScope
+from intellidoc_platform.domain.answers import Prompt
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -476,4 +477,37 @@ class SearchIndex(Protocol):
 
     def passages(self, scope: RepositoryScope, query: SearchQuery, *, limit: int) -> list[Passage]:
         """The top ``limit`` fused chunks, not collapsed per document, best first."""
+        ...
+
+
+class SystemSettings(Protocol):
+    """The system-wide settings in the metadata store (diagrams/erd.md, ``SYSTEM_SETTING``).
+
+    Read without a cache, so a change takes effect with the next request (ADR-0010).
+    """
+
+    def get(self, name: str) -> str | None:
+        """The value of the setting, ``None`` if it does not exist. Raises any error of the
+        store; the caller fails closed.
+        """
+        ...
+
+
+class AnswerModelFailed(Exception):
+    """The answer model failed, sent no usable answer or did not answer in time."""
+
+
+class AnswerModel(Protocol):
+    """A language model that generates an answer from a prompt (ADR-0010).
+
+    One implementation serves the local answer model and any external provider through the
+    OpenAI-compatible chat completions API. The model gets no tools and no access to anything but
+    the prompt.
+    """
+
+    def generate(self, prompt: Prompt, *, max_tokens: int, timeout: float) -> str:
+        """The answer text, at most ``max_tokens`` tokens long, within ``timeout`` seconds.
+
+        Raises ``AnswerModelFailed``; its message never contains the prompt or the answer.
+        """
         ...
