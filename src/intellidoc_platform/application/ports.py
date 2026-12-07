@@ -3,13 +3,24 @@
 Every port has an adapter in ``adapters/outbound`` and a contract test suite in ``tests/contract``.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
 from types import TracebackType
 from typing import Protocol, Self
 from uuid import UUID
 
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    Document,
+    OutboxJob,
+    ParsedChunk,
+    ProcessingJob,
+    TextSearchConfig,
+)
+from intellidoc_platform.domain.repositories import Member, Repository, Role
 from intellidoc_platform.domain.users import Principal, User, Username
 
 
@@ -70,6 +81,10 @@ class UserRepository(Protocol):
 
     def count(self) -> int: ...
 
+    def get_usernames(self, user_ids: Collection[UUID]) -> dict[UUID, str]:
+        """The usernames of the given users; unknown IDs are left out."""
+        ...
+
     def add(self, user: User) -> None:
         """Raises ``UsernameTaken`` if the username is taken (case-insensitive)."""
         ...
@@ -88,6 +103,154 @@ class UserRepository(Protocol):
         ...
 
 
+class RepositoryCatalog(Protocol):
+    """The repositories (ERD ``REPOSITORY``)."""
+
+    def get(self, repository_id: UUID, *, for_update: bool = False) -> Repository | None:
+        """The repository, active or not.
+
+        With ``for_update`` the repository is locked until the unit of work ends, which
+        serializes membership changes and renames of one repository.
+        """
+        ...
+
+    def add(self, repository: Repository) -> None:
+        """Raises ``RepositoryNameTaken`` if an active repository has the name (any case)."""
+        ...
+
+    def update(self, repository: Repository) -> None:
+        """Store all fields. Raises ``RepositoryNameTaken`` like ``add``."""
+        ...
+
+    def list_visible(
+        self, user_id: UUID, *, all_active: bool, offset: int, limit: int
+    ) -> list[tuple[Repository, Role | None]]:
+        """Active repositories in which the user holds a role, with that role.
+
+        With ``all_active`` (Global Admin) all active repositories, with the user's role or
+        ``None``. Ordered by name (case-insensitive), then ID.
+        """
+        ...
+
+    def count_visible(self, user_id: UUID, *, all_active: bool) -> int:
+        """The number of repositories ``list_visible`` returns over all pages."""
+        ...
+
+
+class MembershipRepository(Protocol):
+    """Repository roles of users (ERD ``REPOSITORY_MEMBERSHIP``); at most one per repository."""
+
+    def get_role(self, repository_id: UUID, user_id: UUID) -> Role | None: ...
+
+    def set_role(self, repository_id: UUID, user_id: UUID, role: Role) -> None:
+        """Grant ``role``, replacing the user's previous role in the repository."""
+        ...
+
+    def remove(self, repository_id: UUID, user_id: UUID) -> None:
+        """Revoke the user's role; does nothing if they hold none."""
+        ...
+
+    def list_page(self, repository_id: UUID, *, offset: int, limit: int) -> list[Member]:
+        """Members of the repository, active and inactive users, ordered by username."""
+        ...
+
+    def count(self, repository_id: UUID) -> int: ...
+
+
+class DocumentRepository(Protocol):
+    """Document metadata (ERD ``DOCUMENT``)."""
+
+    def add(self, document: Document) -> None: ...
+
+    def get(self, document_id: UUID, *, for_update: bool = False) -> Document | None:
+        """The document, active or not.
+
+        With ``for_update`` the document is locked until the unit of work ends; processing
+        changes and deactivation of one document are serialized by this lock (ADR-0009).
+        """
+        ...
+
+    def update_processing(self, document: Document) -> None:
+        """Store the processing fields of ``document`` (status, generation, attempt, recovery
+        count, start, step, error message); the caller holds the document's lock.
+        """
+        ...
+
+    def list_lease_expired(self, started_before: datetime, *, limit: int) -> list[UUID]:
+        """Active documents of active repositories in ``processing`` that started at or before
+        ``started_before``, oldest first (recovery sweep, ADR-0007).
+        """
+        ...
+
+    def list_active(self, repository_id: UUID, *, offset: int, limit: int) -> list[Document]:
+        """Active documents of the repository, newest upload first, then by ID."""
+        ...
+
+    def count_active(self, repository_id: UUID) -> int: ...
+
+    def deactivate(self, document_id: UUID) -> bool:
+        """Set the document inactive if it is still active; return whether it was.
+
+        A conditional update: of concurrent deactivations exactly one returns ``True``.
+        """
+        ...
+
+
+class OutboxRepository(Protocol):
+    """Processing jobs to publish after commit (ERD ``OUTBOX_JOB``, ADR-0007)."""
+
+    def add(self, job: OutboxJob) -> None: ...
+
+    def list_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        """Jobs not yet published, oldest generation first."""
+        ...
+
+    def claim_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        """Like ``list_unpublished``, but lock the jobs until the unit of work ends and skip
+        jobs another unit of work holds, so relays do not publish a job concurrently.
+        """
+        ...
+
+    def mark_published(self, job: ProcessingJob, published_at: datetime) -> None: ...
+
+    def delete_published_before(self, cutoff: datetime, *, limit: int) -> int:
+        """Delete up to ``limit`` jobs published before ``cutoff``, skipping locked ones; return
+        how many were deleted. Unpublished jobs are never deleted.
+        """
+        ...
+
+
+class StatementTimedOut(Exception):
+    """A statement ran longer than ``UnitOfWork.limit_statements`` allowed and was aborted."""
+
+
+class ChunkRepository(Protocol):
+    """The chunks of documents (ERD ``CHUNK``, ADR-0009)."""
+
+    def replace(self, document_id: UUID, chunks: Sequence[Chunk]) -> None:
+        """Delete the document's chunks and insert ``chunks`` (REQ-ING-4).
+
+        Raises ``StatementTimedOut`` if the statement limit of the unit of work is exceeded.
+        """
+        ...
+
+    def list_for_document(self, document_id: UUID) -> list[Chunk]:
+        """The document's chunks in ``seq`` order."""
+        ...
+
+
+class CommitOutcomeUnknown(Exception):
+    """The connection was lost while committing; the transaction may or may not commit.
+
+    Raised by ``UnitOfWork.commit`` only after ``transaction_id`` was read; the caller asks
+    ``TransactionStatus`` for the outcome (ADR-0012).
+    """
+
+    def __init__(self, transaction_id: str) -> None:
+        super().__init__(f"Commit outcome of transaction {transaction_id} is unknown.")
+        self.transaction_id = transaction_id
+
+
 class UnitOfWork(Protocol):
     """One transaction over the metadata store (ADR-0002's ``MetadataRepository``).
 
@@ -98,6 +261,21 @@ class UnitOfWork(Protocol):
     @property
     def users(self) -> UserRepository: ...
 
+    @property
+    def repositories(self) -> RepositoryCatalog: ...
+
+    @property
+    def memberships(self) -> MembershipRepository: ...
+
+    @property
+    def documents(self) -> DocumentRepository: ...
+
+    @property
+    def outbox(self) -> OutboxRepository: ...
+
+    @property
+    def chunks(self) -> ChunkRepository: ...
+
     def __enter__(self) -> Self: ...
 
     def __exit__(
@@ -107,7 +285,168 @@ class UnitOfWork(Protocol):
         tb: TracebackType | None,
     ) -> None: ...
 
-    def commit(self) -> None: ...
+    def transaction_id(self) -> str:
+        """The ID of this transaction, for ``TransactionStatus`` if the commit outcome is lost."""
+        ...
+
+    def limit_statements(self, seconds: float) -> None:
+        """Abort any later statement of this unit of work that runs longer than ``seconds``."""
+        ...
+
+    def commit(self) -> None:
+        """Commit. Raises ``CommitOutcomeUnknown`` if the connection is lost while committing
+        after ``transaction_id`` was read; any other error means the transaction rolled back.
+        """
+        ...
 
 
 type UnitOfWorkFactory = Callable[[], UnitOfWork]
+
+
+class TransactionOutcome(StrEnum):
+    COMMITTED = "committed"
+    ABORTED = "aborted"
+    IN_PROGRESS = "in progress"
+    UNKNOWN = "unknown"
+
+
+class TransactionStatus(Protocol):
+    def outcome(self, transaction_id: str) -> TransactionOutcome:
+        """The status of a transaction, read over a new connection (``pg_xact_status``).
+
+        ``UNKNOWN`` if it cannot be determined; never raises.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    """An object being read from the object store; ``chunks`` streams its bytes."""
+
+    size_bytes: int
+    chunks: Iterator[bytes]
+
+
+class ObjectNotFound(Exception):
+    """The object store holds no object under the key."""
+
+
+class ObjectStore(Protocol):
+    """Originals in the object store (ADR-0011): put, streamed get, head and delete.
+
+    Every method raises ``ServiceUnavailable`` if the store cannot be reached.
+    """
+
+    def put(self, key: str, source: Path, *, content_type: str) -> None:
+        """Store the file at ``source`` under ``key``, replacing an object with that key."""
+        ...
+
+    def get(self, key: str) -> StoredObject:
+        """Start reading the object; raises ``ObjectNotFound`` if there is none."""
+        ...
+
+    def head(self, key: str) -> int | None:
+        """The object's size in bytes, or ``None`` if there is no object under ``key``."""
+        ...
+
+    def delete(self, key: str) -> None:
+        """Delete the object; does nothing if there is none."""
+        ...
+
+
+class PdfValidator(Protocol):
+    def find_problem(self, path: Path) -> str | None:
+        """Why the file is not accepted as a PDF, or ``None`` if it is (REQ-DOC-2, ADR-0012).
+
+        Accepted: it starts with the PDF header, opens without a password and has a page.
+        The reason is for logs only and never contains document text.
+        """
+        ...
+
+
+class PublishFailed(Exception):
+    """The broker did not confirm the job; it may or may not have been delivered."""
+
+
+class JobPublisher(Protocol):
+    """Publishes processing jobs to the workers (ADR-0007)."""
+
+    def publish(self, job: ProcessingJob) -> None:
+        """Publish ``job`` persistently and wait for the broker's confirmation.
+
+        Raises ``PublishFailed`` if the broker cannot be reached or does not confirm.
+        """
+        ...
+
+    def close(self) -> None: ...
+
+
+class ParsingFailed(Exception):
+    """The parser could not process a document; ``message`` is stored with it (REQ-ING-3)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class ParsingTimedOut(ParsingFailed):
+    """The parser did not finish before the deadline and was stopped (ADR-0008)."""
+
+    def __init__(self) -> None:
+        super().__init__("timeout")
+
+
+class ParsingMemoryExceeded(ParsingFailed):
+    """The parser used more memory than allowed and was stopped (ADR-0008)."""
+
+    def __init__(self) -> None:
+        super().__init__("memory limit")
+
+
+class DocumentParser(Protocol):
+    """Extracts text (with OCR) from a PDF and splits it into chunks (ADR-0008)."""
+
+    def parse(
+        self, source: Path, *, timeout: float, on_converted: Callable[[], None]
+    ) -> list[ParsedChunk]:
+        """The chunks of the PDF at ``source``, in document order.
+
+        ``on_converted`` is called once when extraction is done and chunking starts. Raises
+        ``ParsingTimedOut`` after ``timeout`` seconds, ``ParsingMemoryExceeded`` above the memory
+        limit and ``ParsingFailed`` for any other error; the parser stays usable afterwards.
+        """
+        ...
+
+    def close(self) -> None: ...
+
+
+class LanguageDetector(Protocol):
+    def detect(self, text: str) -> TextSearchConfig:
+        """German or English if ``text`` is clearly in that language, otherwise ``SIMPLE``."""
+        ...
+
+
+type Embedding = tuple[float, ...]
+
+
+class EmbeddingFailed(Exception):
+    """The embedding service failed or did not answer in time."""
+
+
+class Embedder(Protocol):
+    """Turns passages and queries into vectors (ADR-0009); separate operations, because many
+    retrieval models expect different prefixes for the two.
+    """
+
+    @property
+    def model(self) -> str | None:
+        """The identifier of the embedding model, ``None`` if no model produces vectors."""
+        ...
+
+    def embed_passages(self, texts: Sequence[str], *, timeout: float) -> list[Embedding]:
+        """One vector per text, in order. Raises ``EmbeddingFailed``."""
+        ...
+
+    def embed_query(self, text: str, *, timeout: float) -> Embedding:
+        """Raises ``EmbeddingFailed``."""
+        ...

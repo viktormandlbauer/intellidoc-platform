@@ -9,7 +9,9 @@ from starlette.concurrency import run_in_threadpool
 
 from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
 from intellidoc_platform.application.auth import Login
+from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.ports import Authenticator, Clock, HealthProbe
+from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.domain.errors import AuthenticationFailed
 from intellidoc_platform.domain.users import Principal
@@ -24,6 +26,10 @@ class ApiServices:
     health: HealthProbe
     login: Login
     users: UserManagement
+    repositories: RepositoryManagement
+    documents: DocumentManagement
+    # Directory for temporary upload files; None for the system default (ADR-0012).
+    upload_temp_dir: str | None = None
 
 
 def get_services(request: Request) -> ApiServices:

@@ -9,14 +9,27 @@ from fastapi import FastAPI
 from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
 from intellidoc_platform.adapters.inbound.http.errors import install_error_handlers
 from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
-from intellidoc_platform.adapters.inbound.http.routers import auth, health, users
+from intellidoc_platform.adapters.inbound.http.routers import (
+    auth,
+    documents,
+    health,
+    repositories,
+    users,
+)
 
 API_TITLE = "IntelliDoc Platform API"
 
 
-def create_app(services: ApiServices, *, on_shutdown: Callable[[], None] | None = None) -> FastAPI:
+def create_app(
+    services: ApiServices,
+    *,
+    on_startup: Callable[[], None] | None = None,
+    on_shutdown: Callable[[], None] | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if on_startup is not None:
+            on_startup()
         yield
         if on_shutdown is not None:
             on_shutdown()
@@ -32,6 +45,13 @@ def create_app(services: ApiServices, *, on_shutdown: Callable[[], None] | None 
     )
     app.state.services = services
     install_error_handlers(app)
-    for router in (health.router, auth.router, users.router):
+    for router in (
+        health.router,
+        auth.router,
+        users.router,
+        repositories.router,
+        documents.repository_documents,
+        documents.router,
+    ):
         app.include_router(router, prefix=API_PREFIX)
     return app

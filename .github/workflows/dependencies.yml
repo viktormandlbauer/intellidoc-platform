@@ -23,8 +23,13 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      # Only the runtime dependencies that ship in the image, with the exact versions and hashes from uv.lock.
-      - run: uv export --frozen --no-dev --no-emit-project --format requirements-txt | uv run pip-audit --disable-pip --strict -r /dev/stdin
+      # Only the runtime dependencies that ship in the image, with the exact versions from uv.lock.
+      # The CPU builds of torch carry a local version (+cpu) that PyPI does not know; they are audited
+      # as the upstream version. --strict fails if any other package cannot be audited.
+      - run: >-
+          uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements-txt
+          | sed 's/+cpu//'
+          | uv run pip-audit --disable-pip --no-deps --strict -r /dev/stdin
 
   image:
     name: Scan the app image

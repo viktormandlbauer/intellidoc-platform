@@ -1,4 +1,4 @@
-# Image of the API, the migration job and (from phase 4) the processing worker.
+# Image of the API, the migration job and the processing worker.
 # Build from the repository root: docker build -f docker/app.Dockerfile .
 
 FROM python:3.13-slim-trixie AS build
@@ -10,19 +10,29 @@ WORKDIR /app
 # Dependencies first, so code changes do not invalidate this layer.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
+# Docling's layout and table structure models, downloaded at build time so the worker runs
+# without internet access (ADR-0008). OCR uses Tesseract and needs no model download.
+RUN .venv/bin/docling-tools models download layout tableformer --output-dir /opt/docling-models
 COPY README.md ./
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.13-slim-trixie
 # Security fixes that Debian published after the base image was built; the Trivy scan in dependencies.yml checks for them.
+# Tesseract with German and English for OCR of pages without a text layer (ADR-0008).
 RUN apt-get update \
     && apt-get upgrade --yes --no-install-recommends \
+    && apt-get install --yes --no-install-recommends \
+        tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --no-create-home intellidoc
 COPY --from=build /app/.venv /app/.venv
+COPY --from=build /opt/docling-models /opt/docling-models
 ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
+    DOCLING_ARTIFACTS_PATH=/opt/docling-models \
+    HF_HUB_OFFLINE=1
 USER intellidoc
 EXPOSE 8000
 CMD ["uvicorn", "--factory", "intellidoc_platform.bootstrap.api:create_app", \

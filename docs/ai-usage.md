@@ -1,6 +1,6 @@
 # AI Usage in Requirements Engineering and Architecture
 
-This document records where AI was used in phase 1 (requirements) and phase 2 (architecture and project skeleton), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
+This document records where AI was used in phase 1 (requirements), phase 2 (architecture and project skeleton), phase 3 (repositories, roles and documents) and phase 4 (processing pipeline), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
 
 **Tool:** Claude (Anthropic), chat interface, November 2026.
 
@@ -20,6 +20,9 @@ This document records where AI was used in phase 1 (requirements) and phase 2 (a
 | 8 | Resolving the design gaps found in 7 | Whole repository | Rules for job lifecycle, timeout, search result contract, answer relevance and upload; ADR-0012; requirement changes | *To be completed*; see 8.3 |
 | 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.5 |
 | 10 | Phase 2 project skeleton: Compose, migrations, bootstrap, login and user management | `CONTRIBUTING.md`, `mvp.md` §7, ADR-0002, ADR-0004, ERD, US-1, US-2 | Python package, tests, Compose stack, CI workflow, doc updates | *To be completed*; see 10.5 |
+| 11 | Phase 3: repositories, roles, upload, list, download, deactivate | Phase 2 code, `mvp.md` §7, ADR-0005, ADR-0011, ADR-0012, ERD, sequence diagrams §3, §9, §10, US-3 to US-6, US-9 | Access policy, use cases, PostgreSQL and RustFS adapters, migration, tests, Compose and CI changes | *To be completed*; see 11.5 |
+| 12 | Phase 4a: processing pipeline without embeddings | Phase 3 code, `mvp.md` §7, ADR-0007, ADR-0008, ADR-0009, ERD, sequence diagrams §4 to §6, REQ-ING-1 to REQ-ING-4 | Outbox relay, RabbitMQ, worker, Docling child process, chunk table, tests, Compose, image and CI changes | *To be completed*; see 12.5 |
+| 13 | Choice of a front-end framework and ADR draft for a web client | Repository docs (`mvp.md`, `architecture.md`, ADR-0002, ADR-0004) | Comparison of front-end options; ADR-0013 (proposed) | *To be completed*; see 13.4 |
 
 ## 1. Review of the first draft
 
@@ -391,7 +394,151 @@ Prompts: `Add a version prefix. Password length is 12-256. usernames in ASCII on
 - Do we accept the choices in 10.3, especially the port naming and the bootstrap rule?
 - Is the code readable for every team member, and is the test split (unit, contract, integration) clear?
 
-## 11. Lessons learned [Team]
+## 11. Phase 3: repositories, roles and documents
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, working directly in the repository; started as a side session of the session in section 9, after the phase 2 pull request was merged.
+
+### 11.1 Prompt
+
+```text
+Implement phase 3 of the IntelliDoc Platform (docs/mvp.md §7) on a branch from develop,
+building on the phase 2 skeleton already in develop (auth, users, Compose, migration job, CI),
+and open a PR into develop.
+```
+
+The prompt went on to fix the scope: US-3, US-4 with REQ-REP-1..3 and REQ-ACL-1..4, the access policy in `domain` so search can take its `RepositoryScope` from it later (ADR-0005); upload as decided in ADR-0012 including the unknown commit outcome, list, metadata, streamed download and deactivation (US-5 without processing, US-6, US-9); RustFS in Compose with an `ObjectStore` port, in-memory and S3 adapters and a contract suite (ADR-0011); migrations for the four tables of the ERD; the flows of sequence diagrams §3, §9 and §10; tests named after the acceptance criteria; this entry. Processing, the outbox relay and RabbitMQ stay in phase 4, so uploads stay `pending`.
+
+### 11.2 Result (summary)
+
+- **Domain:** roles `reader` ⊂ `contributor` ⊂ `repo_admin`; repository names (1-100 characters, unique among active repositories case-insensitively); documents with the ERD's processing fields; document names without path components; the access policy in `domain/access.py` (effective role, 404 without a role, 403 for a too low role, membership rules, deactivation rule) and a `RepositoryScope` that only the policy can create and that is never empty.
+- **Application:** `RepositoryManagement` and `DocumentManagement`; new ports `RepositoryCatalog`, `MembershipRepository`, `DocumentRepository`, `OutboxRepository`, `TransactionStatus`, `ObjectStore` and `PdfValidator`; `UnitOfWork.transaction_id()` and `CommitOutcomeUnknown` for ADR-0012's unknown commit outcome.
+- **HTTP API:** `POST/GET /repositories`, `GET/PATCH /repositories/{id}`, `GET /repositories/{id}/members`, `PUT/DELETE /repositories/{id}/members/{username}`, `POST/GET /repositories/{id}/documents`, `GET /documents/{id}`, `GET /documents/{id}/content`, `POST /documents/{id}/deactivate`.
+  The upload is parsed as a stream with python-multipart into a temporary file (size limit, SHA-256), with an explicit OpenAPI schema so Swagger UI shows a file picker; new error codes `repository_name_taken` (409), `document_too_large` (413), `unsupported_document` (415) and `upload_not_completed` (503).
+- **Adapters:** PostgreSQL repositories and `pg_xact_status`; an S3 `ObjectStore` with boto3; a PDFium validator; in-memory adapters, including simulated commit failures.
+- **Migration** `0002` for `repositories`, `repository_memberships`, `documents` and `outbox_jobs`; a test compares the migrations with the table definitions.
+- **Compose and CI:** `rustfs/rustfs:1.0.6` with a volume and health check; the migration job creates the bucket; a `rustfs-test` service in the `test` profile; a RustFS service in the CI checks job; random RustFS credentials for the integration job; new variables in `.env.example`.
+- **Tests:** unit tests through the HTTP API for AC-3.1 to AC-3.3, AC-4.1 to AC-4.5, AC-5.1 to AC-5.3, AC-6.1 to AC-6.3, AC-9.1 to AC-9.4 and the phase 3 part of AC-2.3, plus every test listed in ADR-0012's confirmation; contract suites for the new metadata ports, `ObjectStore` (including a 12 MB streamed object on RustFS), `TransactionStatus` (including a connection killed before `COMMIT`) and `PdfValidator`; integration tests for demo steps 2 to 5 and 11 against the compose stack, including AC-9.4 by inspecting the database and RustFS from the API container.
+- **Checks:** ruff, mypy, import-linter, unit, contract (PostgreSQL and RustFS) and integration tests passed locally on Windows with Docker Desktop; an upload was done in Swagger UI.
+
+### 11.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Endpoint paths | Uploads and listings under `/repositories/{id}/documents`, single documents under `/documents/{id}`; members identified by username in the path; `PUT` grants or changes a role | Paths are hard to change once clients exist |
+| PDF library | pypdfium2 (PDFium), recorded in `CONTRIBUTING.md` as ADR-0012 asks | Licence and behaviour; Docling uses PDFium too |
+| Who sees members | Only a Repo Admin (and Global Admin) lists members; Readers and Contributors get 403 | REQ-ACL-2 names only the Repo Admin |
+| Members of inactive users | Listed with `user_active: false`; their role is kept | REQ-USR-4 keeps uploader information but says nothing about roles |
+| Request errors on upload | A body that is not `multipart/form-data` with exactly one part `file` returns 422; 415 is reserved for the file content | 415 could also be read as "wrong request media type" |
+| Limits | 50 MB = 52,428,800 bytes; a declared `Content-Length` may exceed it by 64 KiB of multipart framing before 413; document names up to 255 characters, repository names up to 100 | "MB" is ambiguous; the margin keeps a file of exactly the limit acceptable |
+| Failed commit | A commit the database rejects returns 500 after deleting the original; an unknown outcome that is aborted, in progress or unchecked returns 503 `upload_not_completed` | ADR-0012 says only "5xx" for the rejected case |
+| Object store | Root credentials of RustFS are used by the API; bucket `intellidoc`, keys `originals/<document ID>`, created by the migration job | A separate, less privileged access key is safer |
+| Repository lock | Membership changes and renames lock the repository row (`SELECT … FOR UPDATE`) | Serializes concurrent role changes, e.g. a Repo Admin changing a role a Global Admin is changing |
+| Scope of `RepositoryScope` | Created in the domain now, with tests, but used only from phase 5 on | Unused code until search exists |
+
+### 11.4 Not done in this phase
+
+- Processing (AC-5.4, AC-5.5), the outbox relay and RabbitMQ are phase 4; the outbox rows of uploads stay unpublished.
+- No reverse proxy yet, so the body size limit of ADR-0012 applies only in the API.
+- Repository deactivation (REQ-REP-4) is a Should; the `active` column exists and is respected everywhere.
+
+### 11.5 [Team assessment]
+
+- Do the endpoint paths and the error codes in 11.3 match what we want to present?
+- Is the access policy in `domain/access.py` readable as the single place of every permission decision?
+- Is the simulation of commit failures in the in-memory store understandable, or should those tests use PostgreSQL only?
+
+## 12. Phase 4a: processing pipeline without embeddings
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, working directly in the repository; started as a side session of a review session, on a branch from the phase 3 branch (pull request 23 was not yet merged).
+
+### 12.1 Prompt
+
+```text
+Implement the part of phase 4 (docs/mvp.md §7) that does not depend on the embedding model:
+the outbox relay with RabbitMQ (ADR-0007), the processing worker, Docling in a child process
+(ADR-0008), the chunk table and the indexer transaction (ADR-0009) without the embedding column
+and the HNSW index, an Embedder port with a clearly marked no-op adapter, the confirmation
+tests of ADR-0007 and ADR-0008, AC-5.4 and a scanned-PDF OCR check, and open a PR into develop.
+```
+
+The prompt went on to fix the details: SKIP LOCKED claim and publisher confirms, a quorum queue `document.process` with a delivery limit and a dead-letter queue, cleanup of published outbox rows, a `JobPublisher` port with in-memory and RabbitMQ adapters and a contract suite; prefetch 1, the conditional claim on the enqueue generation, fencing on the processing attempt, one deadline per document, the recovery sweep with a limit and the dead-letter consumer; inactive documents are never processed; sequence diagrams §4 to §6 and REQ-ING-2; ask before deciding anything hard to reverse that the docs leave open.
+Two decisions were asked and made by the team: branch from the phase 3 branch and rebase later, and Tesseract as the OCR engine (recorded in ADR-0008).
+
+### 12.2 Result (summary)
+
+- **Domain:** the allowed status transitions of REQ-ING-2 as a table that every change goes through; processing steps `deliver`, `extract`, `chunk`, `embed`, `index`; claim, fencing, step recording, failure, `indexed`, lease expiry and recovery as methods of `Document`; chunks with sequence number, page, headings and text-search configuration.
+- **Application:** `OutboxRelay` (claim, publish with confirm, mark published, cleanup after the retention period), `DocumentProcessor` (claim, download the original, parse until the deadline, detect the language, embed, index in one transaction; checks for an inactive document or repository at every step boundary) and `RecoverySweep`; new ports `JobPublisher`, `DocumentParser`, `LanguageDetector`, `Embedder`, `ChunkRepository` and `UnitOfWork.limit_statements` for the remaining time in step `index`.
+- **Adapters:** RabbitMQ topology, publisher and consumer with pika (quorum queue with `x-delivery-limit`, dead-letter exchange with at-least-once dead-lettering); `ChildProcessParser` (spawn, kill of the whole process tree on timeout or memory limit, a new child after a crash and after a configurable number of documents, a progress message for step `chunk`); `DoclingConverter` (text layer and Tesseract OCR in German and English, table structure, `HierarchicalChunker`, headings prepended to the chunk text, headings without body text as chunks of their own, page = lowest page of the passage); lingua language detection; PostgreSQL chunk repository with `tsvector` in the detected configuration and in `simple`; a `NoOpEmbedder` marked as temporary.
+- **Migration** `0003`: table `chunks` without the embedding columns, `pg_trgm`, GIN indexes on both `tsvector` columns and the trigram index, partial indexes for the outbox relay, the cleanup and the recovery sweep.
+- **Compose and image:** RabbitMQ 4.3.8 with a volume and health check, the `worker` service, `rabbitmq-test` in the `test` profile; the image installs Tesseract with German and English and contains the Docling models, downloaded when it is built, so processing needs no internet access; PyTorch comes as CPU-only wheels.
+- **Tests:** unit tests for the transitions and the processor (AC-5.4, duplicate delivery, deactivation of the document or repository during each step, stale generation, dead letter, fencing of a stale worker, failures in each step with step and message, one deadline across steps, repeated crashes up to the limit, API killed before publish, publish failure, retention cleanup); contract suites for the new repository methods (in memory and PostgreSQL, including the skip-locked claim and the statement timeout), `JobPublisher` (in memory and RabbitMQ, including dead-lettering after the delivery limit) and `DocumentParser` with stub converters (timeout in `extract` and in `chunk`, memory limit, crash, error, restart, the next document after a kill); integration tests against the compose stack for AC-5.4, OCR of a generated scanned PDF, the API killed before publish and the worker killed during processing (NFR-7).
+- **Docs:** ADR-0008 (OCR engine), the ERD (chunk columns, the temporary gap), sequence diagrams §4 and §5, `CONTRIBUTING.md`, `.env.example`.
+- **Checks:** ruff, mypy, import-linter, unit, contract (PostgreSQL, RustFS, RabbitMQ) and integration tests passed locally on Windows with Docker Desktop; uploads of a born-digital and a scanned PDF through the API of the running stack reached `indexed` with chunks, page numbers and the `german` configuration; Swagger UI was opened, but its file picker could not be driven by the agent.
+
+### 12.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| OCR engine | Tesseract through Docling's command-line option, German and English (decided by the team, recorded in ADR-0008) | NFR-2 is not measured yet; OCR quality on our real scans is unknown |
+| PyTorch | CPU-only wheels from the PyTorch index | The image has no GPU support; a GPU deployment needs a different index |
+| Docling models | Downloaded when the image is built (layout and table structure), `HF_HUB_OFFLINE=1` | The image is about 3 GB; building needs internet access |
+| Chunker | `HierarchicalChunker` until the embedding model is chosen (C-2); headings prepended to the chunk text; a heading without body text below it becomes a chunk of its own, because a short scan's lines were read as headings and lost | Chunk size is not bounded by tokens yet; the `HybridChunker` needs the model's tokenizer |
+| Libraries | lingua for language detection, pika for AMQP, psutil for memory monitoring | pika's `BlockingConnection` is deprecated in its latest release; the deprecation warning is filtered in the tests |
+| Language detection | German and English by confidence ≥ 0.6 on the first 20,000 characters, everything else `simple`; one configuration per document | Mixed-language documents get one configuration |
+| Delivery limit | 5 deliveries; only returns after a consumer failure count (RabbitMQ 4.3 does not count a requeue by the consumer) | A handler error, e.g. an unreachable database, is retried after a pause and does not count toward the limit |
+| Outbox | Poll every second, cleanup every minute, retention 7 days | Load on PostgreSQL versus delay of a new job |
+| Parser limits | 4,096 MB resident memory per child, a new child after 50 documents, timeout 10 minutes, lease margin 1 minute, at most 3 recoveries | Values are guesses; check against NFR-2 and the reference environment |
+| Original download | The worker reads the original from RustFS into a temporary file and passes the path to the child | The child needs no S3 credentials; sequence diagram §5 was changed accordingly |
+| No-op embedder | Step `embed` runs, records the step and stores no vectors | Documents indexed before C-2 must be reprocessed when embeddings are added |
+| Documents without text | A PDF in which neither the text layer nor OCR finds any text becomes `indexed` with no chunks | It cannot be found; `failed` with step `chunk` would make it visible to US-10 |
+
+### 12.4 Not done in this phase
+
+- The embedding model (C-2), the `embedding` and `embedding_model` columns, the HNSW index and the embedding service; the `HybridChunker` with the model's tokenizer.
+- The NFR-2 timed run with the deployment configuration.
+- Retry of a failed document and reprocessing (REQ-ING-5, REQ-ING-6) and the search part of AC-5.5, which need the endpoints of later phases.
+- Moving from pika's deprecated `BlockingConnection` to its replacement.
+
+### 12.5 [Team assessment]
+
+- Is the processing flow in `application/processing.py` readable against sequence diagrams §5 and §6?
+- Do we accept the choices in 12.3, especially the image size and the parser limits?
+- Is the temporary no-op embedder clearly enough marked, and is reprocessing after C-2 acceptable?
+
+## 13. Front-end framework and web client ADR
+
+**Tool:** Claude Code (Anthropic), December 2026.
+
+### 13.1 Prompt
+
+```text
+what frontend framework would be suitable?
+```
+
+Follow-up: `pick React + TypeScript + Vite for the ADR draft`.
+
+### 13.2 Result (summary)
+
+- **Scope reminder:** the AI pointed out that `mvp.md` §5 excludes a graphical interface and that ADR-0002 chose one language to keep the toolchain small, so a web client changes the scope.
+- **Options compared:** React with TypeScript and Vite, Svelte, Jinja2 with HTMX inside the API, Streamlit or NiceGUI, and keeping Swagger UI.
+- **ADR-0013 (proposed):** a static single-page app in `web/`, served by the reverse proxy on the same origin as the API, with types generated from `/openapi.json`, TanStack Query for status polling, the token in `sessionStorage` and pdf.js for opening a hit at its page.
+
+### 13.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Scope | A web client is added at all | `mvp.md` §5 excludes it; the semester plan may not have room |
+| Token storage | `sessionStorage` with a Content Security Policy | Readable by injected scripts; an HttpOnly cookie would need CSRF protection and a change to ADR-0004 |
+| Libraries | `openapi-typescript`, `openapi-fetch`, TanStack Query, `react-pdf`, Playwright | Conventions, but they shape how the team writes the client |
+| Same origin | The reverse proxy serves the client and the API | Depends on the reverse proxy product, which is not chosen yet (A-4) |
+
+### 13.4 [Team assessment]
+
+- Do we want a web client this semester, and if so, after which Musts?
+- Does the team accept a second language and toolchain?
+- Is the token storage acceptable, given NFR-4?
+
+## 14. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

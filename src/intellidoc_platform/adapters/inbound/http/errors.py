@@ -14,11 +14,13 @@ from intellidoc_platform.adapters.inbound.http.dependencies import ensure_authen
 from intellidoc_platform.domain.errors import (
     AuthenticationFailed,
     Conflict,
+    DocumentTooLarge,
     DomainError,
     Forbidden,
     InvalidValue,
     NotFound,
     ServiceUnavailable,
+    UnsupportedDocument,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,8 @@ _STATUS_BY_ERROR: list[tuple[type[DomainError], int]] = [
     (Forbidden, 403),
     (NotFound, 404),
     (Conflict, 409),
+    (DocumentTooLarge, 413),
+    (UnsupportedDocument, 415),
     (ServiceUnavailable, 503),
 ]
 
