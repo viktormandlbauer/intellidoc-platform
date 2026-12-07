@@ -15,6 +15,7 @@ from uuid import UUID
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
+    Embedding,
     OutboxJob,
     ParsedChunk,
     ProcessingJob,
@@ -426,25 +427,25 @@ class LanguageDetector(Protocol):
         ...
 
 
-type Embedding = tuple[float, ...]
-
-
 class EmbeddingFailed(Exception):
     """The embedding service failed or did not answer in time."""
 
 
 class Embedder(Protocol):
     """Turns passages and queries into vectors (ADR-0009); separate operations, because many
-    retrieval models expect different prefixes for the two.
+    retrieval models expect different prefixes for the two. BAAI/bge-m3 (ADR-0014) uses none,
+    so its adapter sends both the same way.
     """
 
     @property
-    def model(self) -> str | None:
-        """The identifier of the embedding model, ``None`` if no model produces vectors."""
+    def model(self) -> str:
+        """The identifier of the embedding model, stored with each vector."""
         ...
 
     def embed_passages(self, texts: Sequence[str], *, timeout: float) -> list[Embedding]:
-        """One vector per text, in order. Raises ``EmbeddingFailed``."""
+        """One unit-length vector of ``EMBEDDING_DIMENSIONS`` per text, in order, within
+        ``timeout`` seconds in total. Raises ``EmbeddingFailed``.
+        """
         ...
 
     def embed_query(self, text: str, *, timeout: float) -> Embedding:

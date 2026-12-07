@@ -13,16 +13,16 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from intellidoc_platform.adapters.outbound.embedding.noop import NoOpEmbedder
 from intellidoc_platform.adapters.outbound.memory.clock import ManualClock
 from intellidoc_platform.adapters.outbound.memory.metadata import InMemoryStore
 from intellidoc_platform.adapters.outbound.memory.objects import InMemoryObjectStore
 from intellidoc_platform.adapters.outbound.memory.processing import (
     FixedLanguageDetector,
+    HashingEmbedder,
     InMemoryJobPublisher,
+    hash_vector,
 )
 from intellidoc_platform.application.ports import (
-    Embedding,
     EmbeddingFailed,
     ParsingFailed,
     ParsingMemoryExceeded,
@@ -40,6 +40,7 @@ from intellidoc_platform.domain.documents import (
     INTERRUPTED_MESSAGE,
     Chunk,
     Document,
+    Embedding,
     OutboxJob,
     ParsedChunk,
     ProcessingJob,
@@ -92,8 +93,9 @@ class FakeParser:
         pass
 
 
-class HookedEmbedder(NoOpEmbedder):
+class HookedEmbedder(HashingEmbedder):
     def __init__(self, hook: Callable[[], None]) -> None:
+        super().__init__()
         self._hook = hook
 
     def embed_passages(self, texts: Sequence[str], *, timeout: float) -> list[Embedding]:
@@ -112,7 +114,7 @@ class Pipeline:
     sweep: RecoverySweep
     repository: Repository
     uploader_id: UUID
-    embedder: NoOpEmbedder = field(default_factory=NoOpEmbedder)
+    embedder: HashingEmbedder = field(default_factory=HashingEmbedder)
 
     @property
     def processor(self) -> DocumentProcessor:
@@ -215,6 +217,10 @@ def test_ac_5_4_status_passes_through_processing_and_is_indexed(pipeline: Pipeli
         (1, 2, TextSearchConfig.GERMAN),
     ]
     assert stored[1].headings == ("Kündigung",)
+    # Each chunk carries the vector of its own text and the model that produced it.
+    assert pipeline.embedder.calls == [[c.text for c in pipeline.parser.chunks]]
+    assert [c.embedding for c in stored] == [hash_vector(c.text) for c in stored]
+    assert {c.embedding_model for c in stored} == {HashingEmbedder.model}
     # The parser got the stored original and the whole timeout.
     assert pipeline.parser.sources == [ORIGINAL]
     assert pipeline.parser.timeouts == [LIMITS.timeout.total_seconds()]
@@ -246,7 +252,17 @@ def test_reprocessing_replaces_the_chunks(pipeline: Pipeline) -> None:
         uow.chunks.replace(
             document_id,
             [
-                Chunk(uuid4(), document_id, seq, 1, f"old {seq}", (), TextSearchConfig.SIMPLE)
+                Chunk(
+                    uuid4(),
+                    document_id,
+                    seq,
+                    1,
+                    f"old {seq}",
+                    (),
+                    TextSearchConfig.SIMPLE,
+                    embedding=hash_vector(f"old {seq}"),
+                    embedding_model="old/model",
+                )
                 for seq in range(5)
             ],
         )
@@ -257,6 +273,9 @@ def test_reprocessing_replaces_the_chunks(pipeline: Pipeline) -> None:
 
     assert pipeline.processor.process(pipeline.deliver()) is ProcessingOutcome.INDEXED
     assert pipeline.chunks(document_id) == [c.text for c in pipeline.parser.chunks]
+    stored = pipeline.store.chunks[document_id]
+    assert {c.embedding_model for c in stored} == {HashingEmbedder.model}
+    assert [c.embedding for c in stored] == [hash_vector(c.text) for c in stored]
 
 
 @pytest.mark.parametrize("when", ["during extraction", "during chunking", "before indexing"])
@@ -400,6 +419,22 @@ def test_an_embedding_failure_fails_embed(pipeline: Pipeline) -> None:
     document = pipeline.document(document_id)
     assert document.processing_step == ProcessingStep.EMBED
     assert document.error_message == "embedding service unavailable"
+
+
+class ShortVectorEmbedder(HashingEmbedder):
+    def embed_passages(self, texts: Sequence[str], *, timeout: float) -> list[Embedding]:
+        return [vector[:-1] for vector in super().embed_passages(texts, timeout=timeout)]
+
+
+def test_vectors_of_a_wrong_dimension_fail_embed_and_store_nothing(pipeline: Pipeline) -> None:
+    document_id = pipeline.upload()
+    pipeline.embedder = ShortVectorEmbedder()
+
+    assert pipeline.processor.process(pipeline.deliver()) is ProcessingOutcome.FAILED
+    document = pipeline.document(document_id)
+    assert document.processing_step == ProcessingStep.EMBED
+    assert document.error_message == "the embedder returned vectors of a wrong dimension"
+    assert pipeline.chunks(document_id) == []
 
 
 def test_a_statement_timeout_fails_index_and_keeps_old_chunks_out(pipeline: Pipeline) -> None:

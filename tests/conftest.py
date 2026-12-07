@@ -78,3 +78,17 @@ def amqp_url() -> str:
             pytest.fail("INTELLIDOC_TEST_AMQP_URL must be set in CI")
         pytest.skip("INTELLIDOC_TEST_AMQP_URL is not set")
     return url
+
+
+@pytest.fixture(scope="session")
+def embedding_url() -> str:
+    """Base URL of the embedding service for the Embedder contract (embedding-test in
+    compose.yaml). Skipped if INTELLIDOC_TEST_EMBEDDING_URL is unset, except in CI. CI's checks
+    job deselects these tests (marker ``embedding_service``); its integration job runs them.
+    """
+    url = os.environ.get("INTELLIDOC_TEST_EMBEDDING_URL")
+    if not url:
+        if os.environ.get("CI"):
+            pytest.fail("INTELLIDOC_TEST_EMBEDDING_URL must be set in CI")
+        pytest.skip("INTELLIDOC_TEST_EMBEDDING_URL is not set")
+    return url

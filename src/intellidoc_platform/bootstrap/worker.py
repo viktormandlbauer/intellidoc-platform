@@ -14,7 +14,7 @@ from pathlib import Path
 from types import FrameType
 
 from intellidoc_platform.adapters.inbound.worker.consumer import Handlers, JobConsumer
-from intellidoc_platform.adapters.outbound.embedding.noop import NoOpEmbedder
+from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
 from intellidoc_platform.adapters.outbound.language.lingua_detector import LinguaLanguageDetector
 from intellidoc_platform.adapters.outbound.parsing.child_process import (
     ChildProcessParser,
@@ -51,19 +51,25 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         max_recoveries=settings.max_recoveries,
     )
     parser = ChildProcessParser(
-        functools.partial(docling_converter),
+        functools.partial(
+            docling_converter, settings.chunk_tokenizer_path, settings.chunk_max_tokens
+        ),
         memory_limit_bytes=settings.parser_memory_limit_mb * 1024 * 1024,
         max_documents_per_child=settings.parser_max_documents,
     )
     # Loads the models while the worker connects, so the first document does not wait for it.
     parser.start()
+    embedder = TeiEmbedder(
+        settings.embedding_url,
+        model=settings.embedding_model,
+        batch_size=settings.embedding_batch_size,
+    )
     processor = DocumentProcessor(
         unit_of_work,
         object_store(settings),
         parser,
         LinguaLanguageDetector(),
-        # TEMPORARY: no embedding model is chosen yet (C-2); see adapters/outbound/embedding.
-        NoOpEmbedder(),
+        embedder,
         clock,
         limits=limits,
         work_dir=Path(settings.work_dir) if settings.work_dir else None,
@@ -88,6 +94,7 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
     finally:
         sweep.stop()
         parser.close()
+        embedder.close()
         engine.dispose()
 
 

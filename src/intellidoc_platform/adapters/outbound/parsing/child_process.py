@@ -224,10 +224,17 @@ class ChildProcessParser:
         return f"the parser exited unexpectedly (exit code {process.exitcode})"
 
 
-def docling_converter(ocr_languages: tuple[str, ...] = ("deu", "eng")) -> Converter:
-    """``ConverterFactory`` for Docling; imports Docling only in the child process."""
+def docling_converter(
+    tokenizer_path: str, max_tokens: int, ocr_languages: tuple[str, ...] = ("deu", "eng")
+) -> Converter:
+    """``ConverterFactory`` for Docling; imports Docling only in the child process.
+
+    Bind the arguments with ``functools.partial``; the factory is pickled for the child.
+    """
     from intellidoc_platform.adapters.outbound.parsing.docling_converter import (
         DoclingConverter,
     )
 
-    return DoclingConverter(ocr_languages=ocr_languages)
+    return DoclingConverter(
+        tokenizer_path=tokenizer_path, max_tokens=max_tokens, ocr_languages=ocr_languages
+    )

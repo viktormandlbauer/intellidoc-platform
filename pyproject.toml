@@ -14,7 +14,11 @@ dependencies = [
     # The table structure model (TableFormer) needs OpenCV; the headless build has no GUI libraries.
     "docling-ibm-models[opencv-python-headless]>=4.0.2",
     "fastapi>=0.165.2",
+    # HTTP client of the embedding service (ADR-0014).
+    "httpx2>=2.18.0",
     "lingua-language-detector>=2.2.0",
+    # SQLAlchemy type of the embedding column (ADR-0009).
+    "pgvector>=0.5.1",
     "pika>=1.5.1",
     "psutil>=7.2.2",
     "psycopg[binary]>=3.3.9",
@@ -49,7 +53,6 @@ explicit = true
 [dependency-groups]
 dev = [
     "boto3-stubs[s3]>=1.44.19",
-    "httpx2>=2.18.0",
     "import-linter>=2.17",
     "mypy>=2.4.1",
     "openapi-spec-validator>=0.9.0",
@@ -111,6 +114,7 @@ markers = [
     "postgres: needs a PostgreSQL database (INTELLIDOC_TEST_DATABASE_URL)",
     "s3: needs an S3-compatible store such as RustFS (INTELLIDOC_TEST_S3_ENDPOINT_URL)",
     "rabbitmq: needs a RabbitMQ broker (INTELLIDOC_TEST_AMQP_URL)",
+    "embedding_service: needs the embedding service (INTELLIDOC_TEST_EMBEDDING_URL); in CI it runs in the integration job, which builds its image",
 ]
 filterwarnings = [
     # pika 1.5 deprecates BlockingConnection for its new thread-safe Connection; the queue
@@ -156,8 +160,10 @@ forbidden_modules = [
     "docling",
     "docling_core",
     "fastapi",
+    "httpx2",
     "jwt",
     "lingua",
+    "pgvector",
     "pika",
     "psutil",
     "psycopg",
@@ -168,5 +174,6 @@ forbidden_modules = [
     "sqlalchemy",
     "starlette",
     "torch",
+    "transformers",
     "uvicorn",
 ]

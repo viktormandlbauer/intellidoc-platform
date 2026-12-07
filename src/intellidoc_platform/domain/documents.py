@@ -271,11 +271,19 @@ class ParsedChunk:
     headings: tuple[str, ...] = ()
 
 
+type Embedding = tuple[float, ...]
+"""A unit-length passage or query vector of the embedding model."""
+
+EMBEDDING_DIMENSIONS = 1024
+"""Vector dimension of the embedding model BAAI/bge-m3 (ADR-0014); the column type depends on it."""
+
+
 @dataclass(frozen=True)
 class Chunk:
     """A stored passage of a document (ERD ``CHUNK``); ``seq`` orders a document's chunks.
 
-    The embedding is added with the embedding model (C-2); until then chunks have none.
+    ``embedding`` and ``embedding_model`` are set together. Chunks indexed before the embedding
+    model existed have neither and are found only lexically until reprocessed (ADR-0009).
     """
 
     id: UUID
@@ -285,3 +293,9 @@ class Chunk:
     text: str
     headings: tuple[str, ...]
     text_search_config: TextSearchConfig
+    embedding: Embedding | None = None
+    embedding_model: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.embedding is None) != (self.embedding_model is None):
+            raise ValueError("embedding and embedding_model are set together")

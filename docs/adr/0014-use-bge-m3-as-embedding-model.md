@@ -37,7 +37,8 @@ Chosen option: "BAAI/bge-m3", decided by the team without an evaluation, because
 Facts that the implementation depends on:
 
 * MIT licence; 1024 dimensions, so the column is `embedding vector(1024)` with an HNSW cosine index.
-* At most 8,192 input tokens; chunks are kept far below that by the chunker (`CONTRIBUTING.md`), and longer input is truncated by the service.
+* The model accepts at most 8,192 input tokens; the service is limited to 1,024, because it reserves memory for the longest input (about 10 GB at 8,192, about 2 GB at 1,024).
+  Chunks have at most 512 tokens (`CONTRIBUTING.md`); longer input is truncated by the service.
 * Dense vectors with CLS pooling, normalized to unit length; the sparse and multi-vector outputs of bge-m3 are not used.
 * No query or passage prefixes: the `Embedder` interface keeps its separate operations for queries and passages ([ADR-0009](0009-use-postgresql-with-pgvector-as-search-index.md)), and its adapter sends the same input for both.
 * Served by Hugging Face text-embeddings-inference (Apache-2.0) on CPU from its ONNX export, at a pinned model revision that is downloaded when the image is built.
@@ -48,7 +49,7 @@ Facts that the implementation depends on:
 * Good, because one model embeds German and English passages and queries into one space, which the vector sub-query needs for REQ-SRCH-5.
 * Good, because the permissive licence and the local service keep documents and queries on the company server.
 * Bad, because the choice is not backed by our own evaluation; if the C-2 evaluation picks another model, every document must be reprocessed (ADR-0009), and a different dimension needs a migration.
-* Bad, because the model has about 570 million parameters: the embedding service needs roughly 3 GB of memory and its image about 2.5 GB, and on CPU a chunk of 500 to 650 tokens took about 0.6 s on the development machine, which counts toward NFR-2.
+* Bad, because the model has about 570 million parameters: the embedding service needs about 2 to 3 GB of memory and its image about 3 GB, and on CPU a chunk of 500 to 650 tokens took about 0.6 s on the development machine, which counts toward NFR-2.
 
 ### Confirmation
 

@@ -13,6 +13,9 @@ RUN uv sync --locked --no-dev --no-install-project
 # Docling's layout and table structure models, downloaded at build time so the worker runs
 # without internet access (ADR-0008). OCR uses Tesseract and needs no model download.
 RUN .venv/bin/docling-tools models download layout tableformer --output-dir /opt/docling-models
+# Tokenizer of the embedding model BAAI/bge-m3 (ADR-0014), so the chunker counts tokens as the
+# embedding service does; the same pinned revision as docker/embedding.Dockerfile.
+RUN .venv/bin/hf download BAAI/bge-m3         config.json tokenizer.json tokenizer_config.json special_tokens_map.json         sentencepiece.bpe.model         --revision 5617a9f61b028005a4858fdac845db406aefb181         --local-dir /opt/docling-models/bge-m3-tokenizer     && rm -rf /opt/docling-models/bge-m3-tokenizer/.cache
 COPY README.md ./
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable

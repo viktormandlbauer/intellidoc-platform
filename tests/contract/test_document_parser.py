@@ -13,11 +13,13 @@ from uuid import uuid4
 
 import pytest
 
-from intellidoc_platform.adapters.outbound.embedding.noop import NoOpEmbedder
 from intellidoc_platform.adapters.outbound.memory.clock import ManualClock
 from intellidoc_platform.adapters.outbound.memory.metadata import InMemoryStore
 from intellidoc_platform.adapters.outbound.memory.objects import InMemoryObjectStore
-from intellidoc_platform.adapters.outbound.memory.processing import FixedLanguageDetector
+from intellidoc_platform.adapters.outbound.memory.processing import (
+    FixedLanguageDetector,
+    HashingEmbedder,
+)
 from intellidoc_platform.adapters.outbound.parsing.child_process import ChildProcessParser
 from intellidoc_platform.application.ports import (
     ParsingFailed,
@@ -227,7 +229,7 @@ def test_adr_0008_timeout_in_chunk_fails_the_document_and_the_worker_takes_the_n
         objects,
         parser,
         FixedLanguageDetector(),
-        NoOpEmbedder(),
+        HashingEmbedder(),
         clock,
         limits=ProcessingLimits(timeout=timedelta(seconds=TIMEOUT)),
     )
