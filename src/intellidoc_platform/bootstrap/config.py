@@ -56,6 +56,11 @@ class WorkerSettings(_QueueSettings):
     parser_memory_limit_mb: int = Field(default=4096, ge=64)
     parser_max_documents: int = Field(default=50, ge=1)
     work_dir: str | None = None
+    embedding_url: str = Field(description="e.g. http://embedding:80")
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_batch_size: int = Field(default=16, ge=1, le=32)
+    chunk_max_tokens: int = Field(default=512, ge=64, le=8192)
+    chunk_tokenizer_path: str = "/opt/docling-models/bge-m3-tokenizer"
 
 
 class MigrationSettings(_ObjectStoreSettings):

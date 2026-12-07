@@ -2,9 +2,8 @@
 # ${VAR:?} marks variables that must be set in .env; Compose stops with an error otherwise.
 #
 # Phase 4 runs PostgreSQL, RustFS, RabbitMQ, the one-shot migration job, the API (with the
-# outbox relay) and the processing worker.
+# outbox relay), the processing worker and the embedding service.
 # Planned in later phases (mvp.md §7), not defined yet:
-#   embedding       embedding service (C-2), once the embedding model is chosen
 #   answer-model    local answer model service (ADR-0010)   phase 5
 #   proxy           reverse proxy with TLS (A-4)            phase 6
 
@@ -146,6 +145,9 @@ services:
       INTELLIDOC_MAX_RECOVERIES: ${INTELLIDOC_MAX_RECOVERIES:-3}
       INTELLIDOC_PARSER_MEMORY_LIMIT_MB: ${INTELLIDOC_PARSER_MEMORY_LIMIT_MB:-4096}
       INTELLIDOC_PARSER_MAX_DOCUMENTS: ${INTELLIDOC_PARSER_MAX_DOCUMENTS:-50}
+      INTELLIDOC_EMBEDDING_URL: http://embedding:80
+      INTELLIDOC_EMBEDDING_BATCH_SIZE: ${INTELLIDOC_EMBEDDING_BATCH_SIZE:-16}
+      INTELLIDOC_CHUNK_MAX_TOKENS: ${INTELLIDOC_CHUNK_MAX_TOKENS:-512}
       INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
     depends_on:
       migrate:
@@ -154,7 +156,43 @@ services:
         condition: service_healthy
       rustfs:
         condition: service_healthy
+      embedding:
+        condition: service_healthy
     restart: unless-stopped
+
+  # BAAI/bge-m3 served by text-embeddings-inference on CPU (ADR-0014); the model is in the image.
+  # Not published: only the worker (and in phase 5 the API) call it.
+  embedding:
+    image: intellidoc-embedding:local
+    build:
+      context: .
+      dockerfile: docker/embedding.Dockerfile
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      # Loading and warming up the model takes about a minute on CPU.
+      start_period: 180s
+    restart: unless-stopped
+
+  # The embedding service for the Embedder contract tests, from the same image; only with
+  # --profile test:  docker compose --profile test up -d embedding-test
+  # INTELLIDOC_TEST_EMBEDDING_URL=http://127.0.0.1:8081
+  embedding-test:
+    image: intellidoc-embedding:local
+    build:
+      context: .
+      dockerfile: docker/embedding.Dockerfile
+    profiles: [test]
+    ports:
+      - "127.0.0.1:8081:80"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
 
   # Throwaway database for the PostgreSQL contract tests; started only with --profile test:
   #   docker compose --profile test up -d postgres-test

@@ -205,8 +205,6 @@ sequenceDiagram
     Note over W,PG: At each step boundary: document inactive → write nothing, ack, status unchanged.<br/>Error or timeout in embed or index → fenced failed with that step, ack.
 ```
 
-Until the embedding model is chosen (C-2), step `embed` runs against a no-op adapter and no vectors are stored ([ERD](erd.md)).
-
 ## 6. Recovery and undeliverable jobs
 
 [ADR-0007](../docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md), NFR-7.

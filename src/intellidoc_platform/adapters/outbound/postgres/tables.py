@@ -3,6 +3,7 @@
 The schema itself is created only by the migrations in ``migrations/versions``.
 """
 
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -19,6 +20,8 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR, UUID
+
+from intellidoc_platform.domain.documents import EMBEDDING_DIMENSIONS
 
 metadata = MetaData(
     naming_convention={
@@ -154,9 +157,13 @@ chunks = Table(
     Column("text_search_config", Text, nullable=False),
     Column("tsv", TSVECTOR, nullable=False),
     Column("tsv_simple", TSVECTOR, nullable=False),
+    # Empty for chunks indexed before the embedding model existed (ADR-0009, ADR-0014).
+    Column("embedding", VECTOR(EMBEDDING_DIMENSIONS)),
+    Column("embedding_model", Text),
     # Also the B-tree on document_id of diagrams/erd.md.
     UniqueConstraint("document_id", "seq"),
     CheckConstraint("page >= 1", name="page"),
+    CheckConstraint("(embedding IS NULL) = (embedding_model IS NULL)", name="embedding_model"),
     CheckConstraint(f"text_search_config IN {TEXT_SEARCH_CONFIGS!r}", name="text_search_config"),
 )
 Index("ix_chunks_tsv", chunks.c.tsv, postgresql_using="gin")
@@ -166,4 +173,10 @@ Index(
     chunks.c.text,
     postgresql_using="gin",
     postgresql_ops={"text": "gin_trgm_ops"},
+)
+Index(
+    "ix_chunks_embedding",
+    chunks.c.embedding,
+    postgresql_using="hnsw",
+    postgresql_ops={"embedding": "vector_cosine_ops"},
 )

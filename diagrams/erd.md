@@ -78,8 +78,8 @@ erDiagram
         string text_search_config "german, english or simple"
         tsvector tsv "Built with text_search_config"
         tsvector tsv_simple "Built with simple, keeps identifiers"
-        vector embedding "vector(n), n fixed by C-2; added with C-2"
-        string embedding_model "Added with C-2"
+        vector embedding "vector(1024), BAAI/bge-m3 (ADR-0014); empty before reprocessing"
+        string embedding_model "Set together with embedding"
     }
 
     SYSTEM_SETTING {
@@ -102,6 +102,6 @@ erDiagram
 - The enqueue generation is defined in [ADR-0007](../docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md). Upload sets it to 1; each retry or recovery advances it and inserts a new outbox row in the same transaction. Jobs carry document ID and generation; claim and dead-letter updates check the message's generation against the document's current generation. Published outbox rows are deleted after a retention period; unpublished rows are kept until they are published. The separate `processing_attempt` guards writes from workers after a claim.
 - A chunk belongs to one document and carries the page of its passage. The worker replaces all chunks of a document and sets it `indexed` in one transaction that locks the document row and checks that it is active and the attempt is current, so reprocessing never duplicates chunks.
 - Indexes on `CHUNK`: GIN on `tsv` and on `tsv_simple`, GIN `pg_trgm` on `text`, HNSW (cosine) on `embedding`, and a unique B-tree on `document_id, seq`. Every search sub-query joins `CHUNK → DOCUMENT → REPOSITORY` and filters on the repository scope, active document, status `indexed`, and active repository. The vector sub-query uses only chunks whose `embedding_model` is the configured model.
-- Until the embedding model is chosen (C-2), the `chunks` table has no `embedding` and `embedding_model` columns and no HNSW index; the worker runs step `embed` against a no-op adapter. The migration that adds them comes with C-2, and documents indexed before it must be reprocessed.
+- `embedding` and `embedding_model` are both set or both empty. Chunks indexed before the embedding model was added (phase 4a) have neither; their documents are found only lexically until they are reprocessed ([ADR-0014](../docs/adr/0014-use-bge-m3-as-embedding-model.md)).
 
 See the [requirements](../docs/requirements.md), [authentication ADR](../docs/adr/0004-authenticate-with-signed-jwt-and-per-request-user-check.md), and [upload ADR](../docs/adr/0012-validate-uploads-before-storing-original-and-metadata.md).

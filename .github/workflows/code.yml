@@ -66,12 +66,14 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src
       - run: uv run lint-imports
-      - run: uv run pytest tests/unit tests/contract
+      # The Embedder suite's service variant runs in the integration job, which builds its image.
+      - run: uv run pytest tests/unit tests/contract -m "not embedding_service"
 
   integration:
     name: Integration tests against the compose stack
     runs-on: ubuntu-latest
-    # Building the image (torch, Docling models) and OCR on the runner take a while.
+    # Building the images (torch, Docling models, the 2.3 GB embedding model) and OCR on the
+    # runner take a while; the model download is not cached.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -98,6 +100,11 @@ jobs:
             -e "s/^INTELLIDOC_RECOVERY_SWEEP_SECONDS=.*/INTELLIDOC_RECOVERY_SWEEP_SECONDS=10/" \
             .env
       - run: docker compose up --build --detach --wait
+      # A second embedding service from the image just built, published for the contract tests.
+      - run: docker compose --profile test up --detach --wait embedding-test
+      - run: uv run pytest -m embedding_service tests/contract
+        env:
+          INTELLIDOC_TEST_EMBEDDING_URL: http://127.0.0.1:8081
       - run: uv run pytest tests/integration
       - name: Show service logs
         if: failure()
