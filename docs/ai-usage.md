@@ -1,6 +1,6 @@
 # AI Usage in Requirements Engineering and Architecture
 
-This document records where AI was used in phase 1 (requirements), phase 2 (architecture and project skeleton), phase 3 (repositories, roles and documents) and phase 4 (processing pipeline), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
+This document records where AI was used in phase 1 (requirements), phase 2 (architecture and project skeleton), phase 3 (repositories, roles and documents), phase 4 (processing pipeline) and phase 5 (search), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
 
 **Tool:** Claude (Anthropic), chat interface, November 2026.
 
@@ -23,6 +23,8 @@ This document records where AI was used in phase 1 (requirements), phase 2 (arch
 | 11 | Phase 3: repositories, roles, upload, list, download, deactivate | Phase 2 code, `mvp.md` §7, ADR-0005, ADR-0011, ADR-0012, ERD, sequence diagrams §3, §9, §10, US-3 to US-6, US-9 | Access policy, use cases, PostgreSQL and RustFS adapters, migration, tests, Compose and CI changes | *To be completed*; see 11.5 |
 | 12 | Phase 4a: processing pipeline without embeddings | Phase 3 code, `mvp.md` §7, ADR-0007, ADR-0008, ADR-0009, ERD, sequence diagrams §4 to §6, REQ-ING-1 to REQ-ING-4 | Outbox relay, RabbitMQ, worker, Docling child process, chunk table, tests, Compose, image and CI changes | *To be completed*; see 12.5 |
 | 13 | Choice of a front-end framework and ADR draft for a web client | Repository docs (`mvp.md`, `architecture.md`, ADR-0002, ADR-0004) | Comparison of front-end options; ADR-0013 (proposed) | *To be completed*; see 13.4 |
+| 14 | Phase 4b: embeddings with BAAI/bge-m3 | Phase 4a code, the team's model choice, ADR-0009, ERD | ADR-0014, embedding service, HTTP adapter, migration, `HybridChunker`, tests, Compose and CI changes | *To be completed*; see 14.5 |
+| 15 | Phase 5a: permission-filtered hybrid search | Phase 4 code, ADR-0005, ADR-0009, ADR-0010, sequence diagram §7, US-7, US-8 | `SearchIndex` port with in-memory and PostgreSQL adapters, search use case and endpoint, passage operation, tests, Compose and doc changes | *To be completed*; see 15.5 |
 
 ## 1. Review of the first draft
 
@@ -538,7 +540,121 @@ Follow-up: `pick React + TypeScript + Vite for the ADR draft`.
 - Does the team accept a second language and toolchain?
 - Is the token storage acceptable, given NFR-4?
 
-## 14. Lessons learned [Team]
+## 14. Phase 4b: embeddings with BAAI/bge-m3
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, in the same session as section 12, on a new branch from `develop` after the phase 4a pull request was merged.
+
+### 14.1 Prompt
+
+The team's decision, relayed through a review session:
+
+```text
+just use the BAAI/bge-m3 for now
+```
+
+The review session turned it into the task: resolve C-2 with BAAI/bge-m3 in a new ADR (status `proposed`, provisional until the NFR-3 evaluation set exists, alternatives Qwen/Qwen3-Embedding-0.6B and intfloat/multilingual-e5-base, jina-embeddings-v3 and hosted APIs excluded); add the embedding service to Compose, preferably text-embeddings-inference with the model in the image; replace the no-op embedder with an HTTP adapter and a contract suite; add the migration for `embedding vector(1024)`, `embedding_model` and the HNSW index; switch to Docling's `HybridChunker` with the bge-m3 tokenizer; keep search and answers out of scope; keep AC-5.4 passing with vectors, test that reprocessing replaces vectors, keep CI green; record the work here, including that the model was chosen by the team without evaluation.
+
+**The embedding model was chosen by the team without an evaluation.** The AI did not compare models; ADR-0014 records the choice as provisional.
+
+### 14.2 Result (summary)
+
+- **ADR-0014** "Use BAAI/bge-m3 as the embedding model" (`proposed`, provisional), C-2 moved to the decided constraints in `architecture.md`, the ADR index, the ERD (`vector(1024)`), `mvp.md` §6, ADR-0009's reference to C-2, `CONTRIBUTING.md` and `.env.example`.
+- **Embedding service:** `docker/embedding.Dockerfile` builds on text-embeddings-inference `cpu-1.10.1` and downloads the ONNX export of bge-m3 at a pinned revision during the build, so the service needs no internet access at run time; Compose service `embedding` with a health check, which the worker waits for, and `embedding-test` in the `test` profile.
+  bge-m3 publishes no safetensors weights; the service's CPU backend uses the ONNX export, so the PyTorch weights are not downloaded.
+  The first run of the service took about 10 GB of memory, so a second instance for the contract tests was killed; the cause was the warm-up with the model's maximum input of 8,192 tokens plus one tokenizer copy per CPU core. The image now limits the input to 1,024 tokens (`max_seq_length` in the model's sentence-transformers configuration) and uses 4 tokenization workers: about 2.3 GB, with vectors identical to the unlimited service for the same texts (cosine similarity 1.0).
+- **Adapter:** `TeiEmbedder` sends passages in batches of 16 with `normalize` and `truncate`, shares one timeout across the batches (the remaining time of the document's deadline), and turns every failure into `EmbeddingFailed` without document text; the temporary no-op adapter is removed, and a deterministic `HashingEmbedder` serves the unit tests.
+- **Indexing:** chunks carry their vector and the model name; the processor checks the number and dimension of the vectors; migration `0004` adds `embedding vector(1024)`, `embedding_model` (both empty or both set) and the HNSW cosine index.
+- **Chunking:** `HybridChunker` with the bge-m3 tokenizer, at most 512 tokens per chunk including headings, with `always_emit_headings`, which replaces the phase 4a workaround for headings without body text; the tokenizer is downloaded into the app image at build time.
+- **Tests:** unit tests for the adapter against a stubbed transport (batches, timeouts, error responses), for vectors stored with AC-5.4, for reprocessing replacing old vectors, for vectors of a wrong dimension, and for the chunker (token limit, merging, heading-only chunks); the `Embedder` contract suite in memory and against the service, including a German passage that is closer to its English translation than to an unrelated passage; PostgreSQL contract tests for the vector round trip, chunks without vectors, the check constraint and a cosine query that uses the HNSW index; AC-5.4 in the integration tests checks a unit-length 1024-dimension bge-m3 vector on every chunk.
+- **CI:** the checks job deselects the service variant of the `Embedder` suite; the integration job builds the embedding image, starts `embedding-test` from it and runs that variant. The model download is not cached.
+- **Checks:** ruff, mypy, import-linter, 435 unit and contract tests (PostgreSQL, RustFS, RabbitMQ and the embedding service) and all 22 integration tests passed locally on Windows with Docker Desktop, including the worker killed during processing; uploads reached `indexed` with a 1024-dimension bge-m3 vector on every chunk after `docker compose up`.
+
+### 14.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Embedding model | BAAI/bge-m3, chosen by the team without evaluation; the AI only implemented it | NFR-3 and REQ-SRCH-5 are not measured yet; a different model later means a migration if the dimension changes and reprocessing of all documents |
+| Serving | text-embeddings-inference `cpu-1.10.1`, ONNX export of bge-m3 at revision `5617a9f…`, dense vectors only (sparse and multi-vector outputs unused) | The ONNX export is a different artefact from the PyTorch weights; results may differ slightly from the published benchmarks |
+| Chunk size | At most 512 tokens per chunk including headings, short passages under one heading merged | Small enough that a hit points to a passage and fits the answer prompt, large enough for context; check with the evaluation set |
+| Batch size and timeout | 16 passages per request; the remaining time of the document deadline for all batches together | The service handles at most 8 requests at a time on CPU; long documents may approach the processing timeout (NFR-2) |
+| Existing chunks | Chunks indexed in phase 4a keep no vector and are found only lexically until reprocessed; no data migration resets them | Reprocessing needs REQ-ING-6, which does not exist yet |
+| Input limit and memory | The service accepts at most 1,024 tokens (bge-m3 allows 8,192) and runs 4 tokenization workers, about 2.3 GB of memory instead of about 10 GB; image about 3 GB; the model is downloaded in every CI run | Longer queries or chunks are truncated; hardware of the reference environment; CI time |
+
+### 14.4 Not done in this phase
+
+- Search and answers (phase 5), including the query-side use of `embed_query`, HNSW iterative scans and the minimum similarity.
+- The C-2 evaluation with the NFR-3 evaluation set, and the NFR-2 timed run with embeddings.
+- Reprocessing of documents indexed before this phase (REQ-ING-6).
+
+### 14.5 [Team assessment]
+
+- Do we accept bge-m3 as a provisional choice, and when do we run the C-2 evaluation?
+- Is a chunk size of 512 tokens right for our documents?
+- Is the CI time with the model download acceptable, or should the embedding image be cached or published?
+
+## 15. Phase 5a: permission-filtered hybrid search
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, started by a coordinating session on a new branch from `develop` after the phase 4 pull requests were merged.
+
+### 15.1 Prompt
+
+The coordinating session's task, summarised:
+
+```text
+Implement permission-filtered hybrid search (US-7, US-8) on a branch from develop and open a PR
+into develop; do not merge. SearchIndex port with an in-memory and a PostgreSQL adapter and a
+contract suite per ADR-0009 and ADR-0005: one SQL statement with three capped sub-queries
+(language full text with ts_rank_cd; exact terms via the simple tsvector and trigram match,
+boosted; vectors above the minimum cosine similarity, only of the configured embedding model),
+fused with RRF into one hit per document; scope, active document, status indexed and active
+repository inside every sub-query. Scope from the access policy, read on every request; 404 for
+an inaccessible requested repository, empty scope -> 200 without hits, lookup failure -> 503.
+Endpoint with query 1-500 chars, optional repository IDs, pagination (default 10), total count,
+hits with document, repository, page and excerpt. Query embedding with a short timeout,
+otherwise lexical only and semantic: false (sequence diagram 7). A separate passage operation
+for the later answer path, but no answers. Tests for AC-7.1, AC-7.3..7.6 and AC-8.1..8.3 for
+every role in CI, never skipped; a clearly marked placeholder for AC-7.2 (no evaluation set yet,
+Q-3). Log the work here and update docs whose behaviour changes.
+```
+
+### 15.2 Result (summary)
+
+- **Port and domain:** `SearchIndex` with `search` (one hit per document, total count) and `passages` (top chunks, not collapsed, with exact-term flag and cosine similarity), both accepting only a `RepositoryScope`; `domain/search.py` with the query, hit and passage types, the ranking parameters and the excerpt function shared by both adapters. `RepositoryCatalog.accessible_ids` reads the scope.
+- **PostgreSQL adapter:** one statement with the CTEs `lang`, `exact`, `vec` and `fused`, each sub-query joining `chunks → documents → repositories` with the scope and status filter; weighted RRF; `DISTINCT ON` the best chunk per document; total and page in the same statement. Iterative HNSW scans and the trigram threshold are set per transaction. The `pg_trgm` index already existed (migration `0003`), so no migration was needed.
+- **In-memory adapter:** the same rules with simple word and phrase matching, for unit tests.
+- **Use case and API:** `DocumentSearch` reads the scope without a cache, fails closed with 503 (`scope_unavailable`) on any lookup error, returns an empty result for an empty scope without embedding or querying, embeds the query with a 1 s timeout and falls back to lexical search with `semantic: false`. `POST /api/v1/search` with `query`, `repository_ids`, `offset` and `limit` (default 10, at most 100); each hit has document and repository ID and name, page, excerpt and score.
+- **Configuration:** the API gets the embedding service URL and `INTELLIDOC_SEARCH_EMBEDDING_TIMEOUT_SECONDS`, `INTELLIDOC_SEARCH_CANDIDATES` and `INTELLIDOC_SEARCH_MIN_SIMILARITY` (`.env.example`, `compose.yaml`); the API does not wait for the embedding service at start.
+- **Tests:** a `SearchIndex` contract suite on both adapters (scope for lexical, exact-term and vector matches, status and deactivation filters, one hit per document, pagination and caps, model filter, minimum similarity, passages) plus PostgreSQL-only tests for stemming per document language and trigram matches; API unit tests for every role of requirements.md §3.2, the 503, 404 and empty-scope paths, the embedding fallback and validation; integration tests against the stack for every role, AC-8.2, AC-7.5 with AC-9.1, a cross-language search by meaning with bge-m3, and search with the embedding service stopped; the search part of AC-5.5 in the OCR test.
+- **Checks:** ruff, mypy, import-linter, all unit and contract tests with PostgreSQL, and all 42 integration tests against `docker compose up` passed locally on Windows with Docker Desktop.
+  The first full run failed for the Global Admin: in the long-lived stack database, documents of earlier runs with a similar identifier ("2024-" and other digits) and a short scan matched by trigrams or meaning, which is correct for a Global Admin. The test now restricts the admin's exact count to the run's repositories and checks AC-8.3 separately.
+- **Observation:** with bge-m3 on the test documents, the passages that answer a query had a cosine similarity of about 0.64 to 0.65 (also German passage, English query), unrelated passages at most about 0.48; the default minimum of 0.5 lies between them on this tiny sample only.
+
+### 15.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Endpoint shape | `POST /api/v1/search` with a JSON body (query, repository IDs, offset, limit), so queries stay out of access logs; response with `items`, `total`, `offset`, `limit` and `semantic` like the other lists | Confirmed by the team; a `GET` with query parameters was the alternative, and changing it later is an incompatible API change |
+| Exact-term sub-query | Phrase match of the `simple` configuration, or trigram `word_similarity` ≥ 0.6 for queries of at most 100 characters; only phrase matches count as exact for answers | Tolerance for hyphens and typos versus false matches of similar numbers (e.g. "2024-118"); tune with the exact-term queries of NFR-3 |
+| Ranking parameters | RRF k = 60, weights 1/2/1 (language/exact/vector), 100 candidates per sub-query, minimum similarity 0.5 | Accepted by the team as provisional defaults; not measured, the NFR-3 evaluation must tune them |
+| Embedding timeout | 1 s for the query | Under worker load the embedding service may miss it, and searches become lexical only; check during the NFR-1 load test |
+| Excerpt | Plain text of at most 300 characters around the first occurrence of the query or a query word in the best chunk, no highlighting; stemmed matches are not located | `ts_headline` would locate stemmed words but differs between adapters |
+| Score in the response | The fused RRF score of the best chunk is returned | It only orders one result list and is not comparable across queries |
+| Scope failure | Any error while reading the scope gives 503, not only connection errors | Hides programming errors in the scope query behind 503; logged with the error type |
+
+### 15.4 Not done in this phase
+
+- AC-7.2 and NFR-3: the evaluation set and corpus (Q-3); the unit test for AC-7.2 is a marked placeholder that checks only the mechanism with a stand-in embedder.
+- NFR-1 load test, including the HNSW index use with restrictive scopes on a realistic corpus.
+- The race test of ADR-0009 (deactivation during the final indexing step).
+- Generated answers (US-13), which will use the passage operation.
+
+### 15.5 [Team assessment]
+
+- `POST /search` with a JSON body was confirmed as the endpoint shape.
+- The ranking defaults were accepted as provisional until the evaluation set exists.
+- Do the tests cover the permission promise well enough for every role?
+
+## 16. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

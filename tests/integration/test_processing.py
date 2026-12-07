@@ -37,7 +37,8 @@ with engine.connect() as connection:
         " recovery_count, enqueue_generation FROM documents WHERE id = :id"
     ), {"id": sys.argv[1]}).one()
     chunks = connection.execute(text(
-        "SELECT seq, page, text, headings, text_search_config FROM chunks"
+        "SELECT seq, page, text, headings, text_search_config, embedding_model,"
+        " vector_dims(embedding) AS dimensions, vector_norm(embedding) AS norm FROM chunks"
         " WHERE document_id = :id ORDER BY seq"
     ), {"id": sys.argv[1]}).all()
 print(json.dumps({
@@ -166,10 +167,13 @@ def test_ac_5_4_uploaded_pdf_passes_through_processing_and_is_indexed(uploads: U
     assert {c["page"] for c in chunks} == {1, 2}
     termination = next(c for c in chunks if "Quartalsende" in c["text"])
     assert termination["page"] == 2
+    # Every chunk has a unit-length bge-m3 vector (ADR-0014).
+    assert {(c["embedding_model"], c["dimensions"]) for c in chunks} == {("BAAI/bge-m3", 1024)}
+    assert all(abs(c["norm"] - 1) < 1e-3 for c in chunks)
 
 
-def test_scanned_pdf_text_is_extracted_with_ocr(uploads: Uploads) -> None:
-    """REQ-ING-1 OCR part of AC-5.5; the search part follows with search (phase 5)."""
+def test_ac_5_5_scanned_pdf_is_found_by_a_word_of_its_first_page(uploads: Uploads) -> None:
+    """REQ-ING-1: the text of a scan without a text layer is extracted with OCR and searchable."""
     document_id = uploads.upload(scanned_pdf_bytes(CONTRACT_PAGES[:1]), "scan.pdf")
 
     assert uploads.wait_until_finished(document_id) == "indexed"
@@ -178,6 +182,15 @@ def test_scanned_pdf_text_is_extracted_with_ocr(uploads: Uploads) -> None:
     assert "Rahmenvertrag" in text
     assert "2024-117" in text
     assert "Lieferung" in text
+    response = uploads.client.post(
+        "/search",
+        json={"query": "Lieferung", "repository_ids": [uploads.repository]},
+        headers=uploads.admin,
+    )
+    assert response.status_code == 200, response.text
+    hits = response.json()["items"]
+    assert [hit["document_id"] for hit in hits] == [document_id]
+    assert hits[0]["page"] == 1
 
 
 def test_short_scan_read_as_headings_only_keeps_its_text(uploads: Uploads) -> None:

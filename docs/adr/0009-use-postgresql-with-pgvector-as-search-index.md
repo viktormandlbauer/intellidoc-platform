@@ -106,7 +106,12 @@ Rules:
 
 * Replaces constraint C-3 in [`architecture.md`](../architecture.md).
 * If the MVP evaluation misses the exact-term target, the order of fallbacks is: tune the `simple`/trigram match, then a BM25 extension, then OpenSearch behind the `SearchIndex` interface.
-* The embedding model that fills the vector column is decided separately (constraint C-2).
+* The embedding model that fills the vector column is decided separately (constraint C-2): BAAI/bge-m3 with 1024 dimensions, provisionally ([ADR-0014](0014-use-bge-m3-as-embedding-model.md)).
+* Implementation details, provisional until the NFR-3 evaluation tunes them (`Ranking` in `domain/search.py`, configuration in `.env.example`):
+  * the exact-term sub-query matches the query as a phrase of the `simple` configuration (`phraseto_tsquery`), or, for queries of at most 100 characters, by trigram `word_similarity` of at least 0.6; phrase matches rank first, and only they count as exact-term matches for the relevance rule of [ADR-0010](0010-generate-answers-locally-with-opt-in-external-provider.md);
+  * Reciprocal Rank Fusion with k = 60 and weights 1 (language), 2 (exact terms) and 1 (vectors); at most 100 candidates per sub-query; minimum cosine similarity 0.5; query embedding timeout 1 s;
+  * the vector sub-query takes the nearest candidates within the scope first and drops those below the minimum similarity afterwards, with `hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search` at least the candidate limit;
+  * the excerpt of a hit is cut from its best chunk around the first occurrence of the query or one of its words, at most 300 characters.
 * If OpenSearch is reintroduced, document state lives in two stores again, and a new ADR decides how they are kept consistent.
   The design drafted for that case (formerly a separate ADR with number 0006, not reused) keeps PostgreSQL authoritative and fails closed:
   * every chunk in OpenSearch carries a `searchable` flag, and every query filters on it in addition to the repository scope;

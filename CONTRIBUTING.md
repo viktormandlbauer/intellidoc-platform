@@ -5,8 +5,8 @@ What the system does and why is in the [README](README.md) and [`docs/`](docs/).
 The conventions here are easy to change: change them in the same pull request that needs the change.
 Anything hard to reverse is recorded as an architectural decision in `docs/adr/` instead.
 
-> **Status:** phases 2 and 3 ([`mvp.md`](docs/mvp.md) §7) and the first part of phase 4 exist: PostgreSQL, RustFS, RabbitMQ, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay and the processing worker.
-> Uploaded documents are converted, chunked and indexed for full-text search; embeddings follow once the embedding model is chosen (C-2), until then step `embed` uses a no-op adapter.
+> **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search part of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker and permission-filtered hybrid search (`POST /api/v1/search`).
+> Uploaded documents are converted, chunked, embedded and indexed; generated answers, the evaluation set and the load tests of phase 5 follow.
 > Folders and services of later phases are listed below but do not exist yet.
 
 ## Repository layout
@@ -45,7 +45,7 @@ src/intellidoc_platform/
       storage/     ObjectStore (S3 API)
       pdf/         PdfValidator (PDFium) for uploads
       queue/       JobPublisher (RabbitMQ)
-      embedding/   Embedder (HTTP client to the embedding service; a temporary no-op adapter until C-2)
+      embedding/   Embedder (HTTP client to the embedding service)
       language/    LanguageDetector (lingua) for the text-search configuration of chunks
       answer/      AnswerModel (OpenAI-compatible chat completions)
       parsing/     DocumentParser (Docling in a child process)
@@ -77,7 +77,9 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 | Object store client | boto3 (S3 API, [ADR-0011](docs/adr/0011-store-originals-in-rustfs.md)) |
 | PDF validation of uploads | pypdfium2 (PDFium; Apache-2.0 or BSD-3-Clause), as required by [ADR-0012](docs/adr/0012-validate-uploads-before-storing-original-and-metadata.md); Docling uses PDFium too |
 | Message broker client | pika (AMQP 0-9-1, publisher confirms, [ADR-0007](docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)) |
-| Document conversion and chunking | Docling with `HierarchicalChunker`, OCR with Tesseract (German and English), [ADR-0008](docs/adr/0008-process-documents-with-docling-in-isolated-child-process.md); its models are downloaded when the image is built, so the deployment needs no internet access |
+| Document conversion and chunking | Docling with `HybridChunker` (at most 512 tokens of the bge-m3 tokenizer per chunk, headings included; headings without body text kept as chunks), OCR with Tesseract (German and English), [ADR-0008](docs/adr/0008-process-documents-with-docling-in-isolated-child-process.md); its models and the tokenizer are downloaded when the image is built, so the deployment needs no internet access |
+| Embedding service | Hugging Face text-embeddings-inference on CPU serving BAAI/bge-m3 ([ADR-0014](docs/adr/0014-use-bge-m3-as-embedding-model.md)), built from `docker/embedding.Dockerfile` with the model in the image and the input limited to 1,024 tokens to bound its memory; called with httpx2 |
+| Vector column | pgvector's SQLAlchemy type (`pgvector` package) |
 | Child-process memory monitoring | psutil |
 | Language detection of chunks | lingua ([ADR-0009](docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md)): German and English get their text-search configuration, everything else `simple` |
 | PyTorch | CPU-only wheels from the PyTorch index (`[tool.uv.sources]` in `pyproject.toml`), so the image carries no CUDA libraries |
@@ -112,8 +114,9 @@ uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements-
 The last line checks the runtime dependencies in `uv.lock` for known vulnerabilities; the CPU builds of torch are audited as their upstream version, since PyPI does not know `+cpu`.
 It needs a POSIX shell (Git Bash on Windows).
 
-The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set, the RustFS variants of the `ObjectStore` suite only if `INTELLIDOC_TEST_S3_ENDPOINT_URL` is set, and the RabbitMQ variants of the `JobPublisher` suite only if `INTELLIDOC_TEST_AMQP_URL` is set (all three always in CI).
-`docker compose --profile test up -d postgres-test rustfs-test rabbitmq-test` starts a throwaway database, object store and broker for them; their URLs and test credentials are in `.env.example`.
+The `SearchIndex` suite runs against the in-memory index and PostgreSQL; its PostgreSQL-only tests check stemming per document language and trigram matching, which the in-memory index does not imitate.
+The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set, the RustFS variants of the `ObjectStore` suite only if `INTELLIDOC_TEST_S3_ENDPOINT_URL` is set, the RabbitMQ variants of the `JobPublisher` suite only if `INTELLIDOC_TEST_AMQP_URL` is set, and the service variants of the `Embedder` suite only if `INTELLIDOC_TEST_EMBEDDING_URL` is set (all four always in CI; the embedding tests in the integration job, which builds the embedding image, so the checks job runs `-m "not embedding_service"`).
+`docker compose --profile test up -d postgres-test rustfs-test rabbitmq-test embedding-test` starts a throwaway database, object store, broker and embedding service for them; their URLs and test credentials are in `.env.example`.
 The `DocumentParser` contract tests use stub converters; the real Docling and Tesseract run in the integration tests inside the image.
 
 Documentation:

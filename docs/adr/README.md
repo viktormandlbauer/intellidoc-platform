@@ -43,3 +43,4 @@ Conventions that are easy to change (logging library, endpoint naming, linting) 
 | [0011](0011-store-originals-in-rustfs.md) | Store originals in RustFS | proposed | – |
 | [0012](0012-validate-uploads-before-storing-original-and-metadata.md) | Validate uploads in a temporary file and store the original before the metadata | proposed | – |
 | [0013](0013-build-web-client-with-react-typescript-and-vite.md) | Build the web client as a React, TypeScript and Vite single-page app | proposed | – |
+| [0014](0014-use-bge-m3-as-embedding-model.md) | Use BAAI/bge-m3 as the embedding model | proposed | C-2 (provisionally) |

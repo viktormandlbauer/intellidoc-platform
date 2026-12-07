@@ -22,12 +22,22 @@ from intellidoc_platform.adapters.outbound.memory.metadata import (
     InMemoryTransactionStatus,
 )
 from intellidoc_platform.adapters.outbound.memory.objects import InMemoryObjectStore
+from intellidoc_platform.adapters.outbound.memory.processing import HashingEmbedder, hash_vector
+from intellidoc_platform.adapters.outbound.memory.search import InMemorySearchIndex
 from intellidoc_platform.adapters.outbound.pdf.pdfium_validator import PdfiumValidator
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.ports import UnitOfWork
 from intellidoc_platform.application.repositories import RepositoryManagement
+from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.users import UserManagement
-from intellidoc_platform.domain.documents import Document, ProcessingStatus, original_key
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    Document,
+    ProcessingStatus,
+    TextSearchConfig,
+    original_key,
+)
 from intellidoc_platform.domain.repositories import Repository, RepositoryName, Role
 from intellidoc_platform.domain.users import User
 from tests.helpers import JWT_SECRET, PASSWORD, add_users, fast_hasher, make_user
@@ -54,6 +64,21 @@ class SpyHasher:
         return self._hasher.verify(password_hash, password)
 
 
+class SwitchableUnitOfWork:
+    """The store's unit of work; ``available = False`` makes opening one fail, as an unreachable
+    database would.
+    """
+
+    def __init__(self, store: InMemoryStore) -> None:
+        self._store = store
+        self.available = True
+
+    def __call__(self) -> UnitOfWork:
+        if not self.available:
+            raise ConnectionError("simulated database failure")
+        return self._store.unit_of_work()
+
+
 @dataclass
 class Api:
     client: TestClient
@@ -63,6 +88,9 @@ class Api:
     clock: ManualClock
     hasher: SpyHasher
     health: InMemoryHealthProbe
+    search_index: InMemorySearchIndex
+    embedder: HashingEmbedder
+    search_metadata: SwitchableUnitOfWork
     upload_dir: Path
     users: dict[str, User]
     repositories: dict[str, Repository]
@@ -104,6 +132,30 @@ class Api:
 # Base state of requirements.md §3.2.
 BASE_USERS = ["admin", "alice", "bob", "carol", "dave", "erin"]
 D1_CONTENT = pdf_bytes(title="Rahmenvertrag 2024-117")
+# D1's indexed text: the term on pages 1 and 3 (AC-7.6), other text on page 2.
+D1_PAGES = [
+    "Rahmenvertrag 2024-117 zwischen der Muster GmbH und der Beispiel AG.",
+    "Die Kündigungsfrist beträgt drei Monate zum Ende eines Kalenderquartals.",
+    "Anlage zum Rahmenvertrag 2024-117: Preisliste für Ersatzteile.",
+]
+
+
+def d1_chunks(document_id: UUID, embedder: HashingEmbedder) -> list[Chunk]:
+    """D1's chunks as the worker would store them, with the embedder's passage vectors."""
+    return [
+        Chunk(
+            id=uuid4(),
+            document_id=document_id,
+            seq=seq,
+            page=seq + 1,
+            text=text,
+            headings=(),
+            text_search_config=TextSearchConfig.GERMAN,
+            embedding=hash_vector(text),
+            embedding_model=embedder.model,
+        )
+        for seq, text in enumerate(D1_PAGES)
+    ]
 
 
 @pytest.fixture
@@ -114,6 +166,9 @@ def api(tmp_path: Path) -> Iterator[Api]:
     clock = ManualClock()
     hasher = SpyHasher()
     health = InMemoryHealthProbe()
+    embedder = HashingEmbedder()
+    search_index = InMemorySearchIndex(store, embedding_model=embedder.model)
+    search_metadata = SwitchableUnitOfWork(store)
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()
     tokens = JwtTokens(
@@ -137,6 +192,7 @@ def api(tmp_path: Path) -> Iterator[Api]:
             clock,
             max_upload_bytes=MAX_UPLOAD_BYTES,
         ),
+        search=DocumentSearch(search_metadata, search_index, embedder),
         upload_temp_dir=str(upload_dir),
     )
     users = {
@@ -169,6 +225,7 @@ def api(tmp_path: Path) -> Iterator[Api]:
         ]:
             uow.memberships.set_role(repositories[repository].id, users[username].id, role)
         uow.documents.add(d1)
+        uow.chunks.replace(d1.id, d1_chunks(d1.id, embedder))
         uow.commit()
     objects.objects[original_key(d1.id)] = D1_CONTENT
     # Relative request paths are resolved under the API prefix, e.g. "/users" -> "/api/v1/users".
@@ -181,6 +238,9 @@ def api(tmp_path: Path) -> Iterator[Api]:
             clock=clock,
             hasher=hasher,
             health=health,
+            search_index=search_index,
+            embedder=embedder,
+            search_metadata=search_metadata,
             upload_dir=upload_dir,
             users=users,
             repositories=repositories,

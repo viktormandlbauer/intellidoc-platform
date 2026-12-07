@@ -205,8 +205,6 @@ sequenceDiagram
     Note over W,PG: At each step boundary: document inactive → write nothing, ack, status unchanged.<br/>Error or timeout in embed or index → fenced failed with that step, ack.
 ```
 
-Until the embedding model is chosen (C-2), step `embed` runs against a no-op adapter and no vectors are stored ([ERD](erd.md)).
-
 ## 6. Recovery and undeliverable jobs
 
 [ADR-0007](../docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md), NFR-7.
@@ -250,7 +248,7 @@ sequenceDiagram
     participant E as Embedding service
     participant PG as PostgreSQL
 
-    R->>API: Search (query 1–500 chars, optional repository IDs, page)
+    R->>API: POST /search (query 1–500 chars, optional repository IDs, offset, limit)
     Note over API,PG: Authenticate
     API->>PG: IDs of active repositories with a role (Global Admin: all active), no cache
     alt lookup fails
@@ -268,7 +266,8 @@ sequenceDiagram
         else embedding service fails or times out
             API->>PG: Same statement without the vector sub-query
         end
-        PG-->>API: Page of hits (page number, excerpt), total count
+        PG-->>API: Page of hits (page number, best passage), total count
+        API->>API: Excerpt around the query in each hit's best passage
         API-->>R: 200, hits and total count (semantic: false without vector)
     end
 ```

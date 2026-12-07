@@ -1,6 +1,7 @@
 """Repositories, memberships, documents and the outbox in PostgreSQL, via SQLAlchemy Core."""
 
 import logging
+from array import array
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -108,6 +109,10 @@ class PostgresRepositoryCatalog:
             self._visible(user_id, all_active=all_active).subquery()
         )
         return self._connection.execute(query).scalar_one()
+
+    def accessible_ids(self, user_id: UUID, *, all_active: bool) -> list[UUID]:
+        query = self._visible(user_id, all_active=all_active).with_only_columns(repositories.c.id)
+        return list(self._connection.execute(query).scalars())
 
     @staticmethod
     def _visible(user_id: UUID, *, all_active: bool) -> Select[UUID, str, bool, str]:
@@ -390,7 +395,7 @@ class PostgresOutboxRepository:
 
 
 class PostgresChunkRepository:
-    """Chunks with their text-search vectors (ADR-0009)."""
+    """Chunks with their text-search vectors and embeddings (ADR-0009)."""
 
     def __init__(self, connection: Connection) -> None:
         self._connection = connection
@@ -417,6 +422,8 @@ class PostgresChunkRepository:
             text_search_config=bindparam("p_config"),
             tsv=func.to_tsvector(config, bindparam("p_text")),
             tsv_simple=func.to_tsvector(cast("simple", REGCONFIG), bindparam("p_text")),
+            embedding=bindparam("p_embedding", type_=chunks.c.embedding.type),
+            embedding_model=bindparam("p_embedding_model"),
         )
         self._connection.execute(
             statement,
@@ -429,6 +436,8 @@ class PostgresChunkRepository:
                     "p_text": chunk.text,
                     "p_headings": list(chunk.headings),
                     "p_config": chunk.text_search_config.value,
+                    "p_embedding": list(chunk.embedding) if chunk.embedding else None,
+                    "p_embedding_model": chunk.embedding_model,
                 }
                 for chunk in new_chunks
             ],
@@ -444,6 +453,8 @@ class PostgresChunkRepository:
                 chunks.c.text,
                 chunks.c.headings,
                 chunks.c.text_search_config,
+                chunks.c.embedding,
+                chunks.c.embedding_model,
             )
             .where(chunks.c.document_id == document_id)
             .order_by(chunks.c.seq)
@@ -457,6 +468,10 @@ class PostgresChunkRepository:
                 text=row.text,
                 headings=tuple(row.headings),
                 text_search_config=TextSearchConfig(row.text_search_config),
+                # pgvector sends single-precision values as decimal text; rounding them back
+                # to single precision gives exactly the stored values.
+                embedding=None if row.embedding is None else tuple(array("f", row.embedding)),
+                embedding_model=row.embedding_model,
             )
             for row in self._connection.execute(query)
         ]

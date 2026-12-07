@@ -12,15 +12,18 @@ from types import TracebackType
 from typing import Protocol, Self
 from uuid import UUID
 
+from intellidoc_platform.domain.access import RepositoryScope
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
+    Embedding,
     OutboxJob,
     ParsedChunk,
     ProcessingJob,
     TextSearchConfig,
 )
 from intellidoc_platform.domain.repositories import Member, Repository, Role
+from intellidoc_platform.domain.search import HitPage, Passage, SearchQuery
 from intellidoc_platform.domain.users import Principal, User, Username
 
 
@@ -134,6 +137,10 @@ class RepositoryCatalog(Protocol):
 
     def count_visible(self, user_id: UUID, *, all_active: bool) -> int:
         """The number of repositories ``list_visible`` returns over all pages."""
+        ...
+
+    def accessible_ids(self, user_id: UUID, *, all_active: bool) -> list[UUID]:
+        """The IDs of all repositories ``list_visible`` returns, for the search scope (ADR-0005)."""
         ...
 
 
@@ -426,27 +433,47 @@ class LanguageDetector(Protocol):
         ...
 
 
-type Embedding = tuple[float, ...]
-
-
 class EmbeddingFailed(Exception):
     """The embedding service failed or did not answer in time."""
 
 
 class Embedder(Protocol):
     """Turns passages and queries into vectors (ADR-0009); separate operations, because many
-    retrieval models expect different prefixes for the two.
+    retrieval models expect different prefixes for the two. BAAI/bge-m3 (ADR-0014) uses none,
+    so its adapter sends both the same way.
     """
 
     @property
-    def model(self) -> str | None:
-        """The identifier of the embedding model, ``None`` if no model produces vectors."""
+    def model(self) -> str:
+        """The identifier of the embedding model, stored with each vector."""
         ...
 
     def embed_passages(self, texts: Sequence[str], *, timeout: float) -> list[Embedding]:
-        """One vector per text, in order. Raises ``EmbeddingFailed``."""
+        """One unit-length vector of ``EMBEDDING_DIMENSIONS`` per text, in order, within
+        ``timeout`` seconds in total. Raises ``EmbeddingFailed``.
+        """
         ...
 
     def embed_query(self, text: str, *, timeout: float) -> Embedding:
         """Raises ``EmbeddingFailed``."""
+        ...
+
+
+class SearchIndex(Protocol):
+    """Hybrid search over the chunks of indexed documents (ADR-0009).
+
+    Both operations require a ``RepositoryScope`` (ADR-0005); there is no search without one.
+    Only chunks of active documents in status ``indexed`` in active repositories of the scope
+    are considered, in every sub-query, before ranking and counting. Both raise
+    ``ServiceUnavailable`` if the index cannot be reached.
+    """
+
+    def search(
+        self, scope: RepositoryScope, query: SearchQuery, *, offset: int, limit: int
+    ) -> HitPage:
+        """One hit per document, ranked by its best chunk, and the total number of hits."""
+        ...
+
+    def passages(self, scope: RepositoryScope, query: SearchQuery, *, limit: int) -> list[Passage]:
+        """The top ``limit`` fused chunks, not collapsed per document, best first."""
         ...

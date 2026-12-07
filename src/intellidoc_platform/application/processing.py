@@ -35,6 +35,7 @@ from intellidoc_platform.application.ports import (
     UnitOfWorkFactory,
 )
 from intellidoc_platform.domain.documents import (
+    EMBEDDING_DIMENSIONS,
     TIMEOUT_MESSAGE,
     Chunk,
     Document,
@@ -299,8 +300,9 @@ class _Run:
             raise _StepFailed(self.step, str(error) or "embedding failed") from None
         if len(vectors) != len(parsed):
             raise _StepFailed(self.step, "the embedder returned a wrong number of vectors")
-        # TODO(C-2): store the vectors once the chunks table has its embedding column. Until the
-        # embedding model is chosen, the embedder is a no-op and returns empty vectors.
+        if any(len(vector) != EMBEDDING_DIMENSIONS for vector in vectors):
+            raise _StepFailed(self.step, "the embedder returned vectors of a wrong dimension")
+        model = self._p._embedder.model
         chunks = [
             Chunk(
                 id=uuid4(),
@@ -310,8 +312,10 @@ class _Run:
                 text=chunk.text,
                 headings=chunk.headings,
                 text_search_config=config,
+                embedding=vector,
+                embedding_model=model,
             )
-            for seq, chunk in enumerate(parsed)
+            for seq, (chunk, vector) in enumerate(zip(parsed, vectors, strict=True))
         ]
         self._enter(ProcessingStep.INDEX)
         try:

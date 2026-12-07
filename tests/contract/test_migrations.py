@@ -34,9 +34,13 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
         "outbox_jobs",
         "chunks",
     }
-    chunk_columns = {c["name"] for c in inspect(postgres_engine).get_columns("chunks")}
-    # No embedding column until the embedding model is chosen (C-2, ADR-0009).
-    assert "embedding" not in chunk_columns
+    chunk_columns = {c["name"]: c for c in inspect(postgres_engine).get_columns("chunks")}
+    # BAAI/bge-m3 vectors (ADR-0014); empty for chunks indexed before the model existed.
+    assert str(chunk_columns["embedding"]["type"]) == "VECTOR(1024)"
+    assert chunk_columns["embedding"]["nullable"]
+    assert "embedding_model" in chunk_columns
+    indexes = {i["name"] for i in inspect(postgres_engine).get_indexes("chunks")}
+    assert "ix_chunks_embedding" in indexes
 
 
 def test_migrations_match_the_table_definitions(postgres_engine: Engine) -> None:

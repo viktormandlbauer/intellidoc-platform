@@ -12,7 +12,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import IntegrityError
 
+from intellidoc_platform.adapters.outbound.memory.processing import hash_vector
 from intellidoc_platform.adapters.outbound.postgres.unit_of_work import PostgresUnitOfWork
 from intellidoc_platform.application.ports import StatementTimedOut, UnitOfWorkFactory
 from intellidoc_platform.domain.documents import (
@@ -72,7 +74,17 @@ def _chunks(
     document_id: UUID, *texts: str, config: TextSearchConfig = TextSearchConfig.GERMAN
 ) -> list[Chunk]:
     return [
-        Chunk(uuid4(), document_id, seq, seq + 1, value, (f"Heading {seq}",), config)
+        Chunk(
+            uuid4(),
+            document_id,
+            seq,
+            seq + 1,
+            value,
+            (f"Heading {seq}",),
+            config,
+            embedding=hash_vector(value),
+            embedding_model="test/model",
+        )
         for seq, value in enumerate(texts)
     ]
 
@@ -254,6 +266,20 @@ def test_replace_replaces_all_chunks_of_a_document(
         assert [c.text for c in uow.chunks.list_for_document(other.id)] == ["x"]
 
 
+def test_chunks_without_an_embedding_are_kept_as_they_are(
+    unit_of_work: UnitOfWorkFactory, legal: Repository, bob: User
+) -> None:
+    """Chunks indexed before the embedding model existed have no vector (ADR-0009)."""
+    document = _add(unit_of_work, legal, bob)
+    legacy = [Chunk(uuid4(), document.id, 0, 1, "alt", (), TextSearchConfig.SIMPLE)]
+    with unit_of_work() as uow:
+        uow.chunks.replace(document.id, legacy)
+        uow.commit()
+
+    with unit_of_work() as uow:
+        assert uow.chunks.list_for_document(document.id) == legacy
+
+
 def test_replace_rejects_chunks_of_another_document(
     unit_of_work: UnitOfWorkFactory, legal: Repository, bob: User
 ) -> None:
@@ -311,6 +337,69 @@ def test_text_search_vectors_use_the_chunk_configuration_and_simple(
     assert row.stemmed
     assert row.identifier
     assert row.text_search_config == "german"
+
+
+@pytest.mark.postgres
+def test_embeddings_are_searchable_by_cosine_distance_through_the_hnsw_index(
+    pg: UnitOfWorkFactory, clean_postgres: Engine
+) -> None:
+    """ADR-0009: ``embedding vector(1024)`` with an HNSW cosine index; reprocessing replaces the
+    vectors, so a document never has two sets of them (REQ-ING-4)."""
+    bob = make_user("bob")
+    add_users(pg, bob)
+    repository = Repository(id=uuid4(), name=RepositoryName("Legal"))
+    with pg() as uow:
+        uow.repositories.add(repository)
+        uow.commit()
+    document = _add(pg, repository, bob)
+    for texts in (("alt", "älter"), ("Vertrag", "Kündigung", "Laufzeit")):
+        with pg() as uow:
+            uow.chunks.replace(document.id, _chunks(document.id, *texts))
+            uow.commit()
+
+    query = "[" + ",".join(str(x) for x in hash_vector("Kündigung")) + "]"
+    with clean_postgres.connect() as connection:
+        connection.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = "\n".join(
+            connection.execute(
+                text(
+                    "EXPLAIN SELECT text FROM chunks"
+                    " ORDER BY embedding <=> CAST(:q AS vector) LIMIT 1"
+                ),
+                {"q": query},
+            ).scalars()
+        )
+        nearest = connection.execute(
+            text(
+                "SELECT text, 1 - (embedding <=> CAST(:q AS vector)) AS similarity, embedding_model"
+                " FROM chunks ORDER BY embedding <=> CAST(:q AS vector) LIMIT 1"
+            ),
+            {"q": query},
+        ).one()
+        count = connection.execute(text("SELECT count(*) FROM chunks")).scalar_one()
+    assert "ix_chunks_embedding" in plan
+    assert (nearest.text, nearest.embedding_model) == ("Kündigung", "test/model")
+    assert nearest.similarity == pytest.approx(1.0, abs=1e-5)
+    assert count == 3
+
+
+@pytest.mark.postgres
+def test_an_embedding_without_its_model_is_rejected(
+    pg: UnitOfWorkFactory, clean_postgres: Engine
+) -> None:
+    bob = make_user("bob")
+    add_users(pg, bob)
+    repository = Repository(id=uuid4(), name=RepositoryName("Legal"))
+    with pg() as uow:
+        uow.repositories.add(repository)
+        uow.commit()
+    document = _add(pg, repository, bob)
+    with pg() as uow:
+        uow.chunks.replace(document.id, _chunks(document.id, "Vertrag"))
+        uow.commit()
+
+    with clean_postgres.connect() as connection, pytest.raises(IntegrityError):
+        connection.execute(text("UPDATE chunks SET embedding_model = NULL"))
 
 
 @pytest.mark.postgres

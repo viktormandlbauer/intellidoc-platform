@@ -228,6 +228,9 @@ class InMemoryRepositoryCatalog:
     def count_visible(self, user_id: UUID, *, all_active: bool) -> int:
         return len(self._visible(user_id, all_active=all_active))
 
+    def accessible_ids(self, user_id: UUID, *, all_active: bool) -> list[UUID]:
+        return [repository.id for repository, _ in self._visible(user_id, all_active=all_active)]
+
     def _visible(self, user_id: UUID, *, all_active: bool) -> list[tuple[Repository, Role | None]]:
         memberships = self._tables.memberships()
         rows: list[tuple[Repository, Role | None]] = []
