@@ -74,7 +74,7 @@ Swagger UI serves as the demo client for the HTTP API.
 | Dependency | Purpose | Cost | Risk / mitigation |
 |---|---|---|---|
 | Docling (MIT) | Extraction, OCR, chunking | Free, local; CPU time | OCR can be slow. The worker enforces a processing timeout (REQ-ING-3). |
-| Open multilingual embedding model | Semantic search; served by a shared embedding service ([ADR-0001](adr/0001-use-api-worker-pool-and-postgresql-search.md)) | Free, local; RAM depends on the model | Quality unknown → chosen by evaluation set (NFR-3) |
+| Embedding model BAAI/bge-m3 (MIT), served by text-embeddings-inference (Apache-2.0) | Semantic search; one shared embedding service ([ADR-0001](adr/0001-use-api-worker-pool-and-postgresql-search.md), [ADR-0014](adr/0014-use-bge-m3-as-embedding-model.md)) | Free, local; about 3 GB RAM and CPU time per chunk | Chosen before the evaluation set exists → confirmed or replaced by the NFR-3 evaluation (C-2) |
 | PostgreSQL with pgvector (local) | Metadata, users, roles, status, outbox, and the keyword + vector index | Free, self-hosted; one container for metadata and index | Lexical ranking weaker than BM25 → exact-term guarantee (REQ-SRCH-4) checked by the evaluation set. See [ADR-0009](adr/0009-use-postgresql-with-pgvector-as-search-index.md) for ranking fallbacks |
 | RabbitMQ | Job queue between API and workers ([ADR-0007](adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)) | Free, self-hosted; one extra container | Extra container to operate |
 | Open language model (local) | Answer generation (US-13), default | Free, local; RAM depends on model size | Inference competes with OCR and embedding for resources. Compare models against the evaluation set and NFR-9. |

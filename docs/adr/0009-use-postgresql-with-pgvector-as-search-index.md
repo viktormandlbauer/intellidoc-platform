@@ -106,7 +106,7 @@ Rules:
 
 * Replaces constraint C-3 in [`architecture.md`](../architecture.md).
 * If the MVP evaluation misses the exact-term target, the order of fallbacks is: tune the `simple`/trigram match, then a BM25 extension, then OpenSearch behind the `SearchIndex` interface.
-* The embedding model that fills the vector column is decided separately (constraint C-2).
+* The embedding model that fills the vector column is decided separately (constraint C-2): BAAI/bge-m3 with 1024 dimensions, provisionally ([ADR-0014](0014-use-bge-m3-as-embedding-model.md)).
 * If OpenSearch is reintroduced, document state lives in two stores again, and a new ADR decides how they are kept consistent.
   The design drafted for that case (formerly a separate ADR with number 0006, not reused) keeps PostgreSQL authoritative and fails closed:
   * every chunk in OpenSearch carries a `searchable` flag, and every query filters on it in addition to the repository scope;
