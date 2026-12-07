@@ -27,6 +27,7 @@ This document records where AI was used in phase 1 (requirements), phase 2 (arch
 | 15 | Phase 5a: permission-filtered hybrid search | Phase 4 code, ADR-0005, ADR-0009, ADR-0010, sequence diagram §7, US-7, US-8 | `SearchIndex` port with in-memory and PostgreSQL adapters, search use case and endpoint, passage operation, tests, Compose and doc changes | *To be completed*; see 15.5 |
 | 16 | Phase 5b: generated answers with page-level sources | Phase 5a code, ADR-0010, sequence diagram §8, `architecture.md` §4.2, ERD, US-13, the team's model choice | ADR-0015, answer use case and endpoint, `AnswerModel` port with an OpenAI-compatible adapter, settings table, answer model service, tests, Compose, CI and doc changes | *To be completed*; see 16.5 |
 | 17 | Demo web client | ADR-0013, the API's OpenAPI specification, `domain/access.py`, the team's choice of scope, serving and UI library | `web/` (React, TypeScript, Vite, Mantine), generated API types, tests, Caddy image and Compose service, CI job, doc changes | *To be completed*; see 17.5 |
+| 18 | ADR for the reverse proxy | The team's choice of Caddy, ADR-0012, ADR-0013, NFR-4, NFR-9, A-4 | ADR-0016 (proposed), A-4 moved to the decided constraints, references in `mvp.md`, ADR-0013 and Compose | *To be completed*; see 18.4 |
 
 ## 1. Review of the first draft
 
@@ -771,7 +772,40 @@ The AI asked three questions, and the team chose: all roles' workflows, the Vite
 - Do we accept the choices in 17.3, especially plain HTTP for the demo?
 - Should the Playwright smoke test be added before the demo?
 
-## 18. Lessons learned [Team]
+## 18. Reverse proxy ADR
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026.
+
+### 18.1 Prompt
+
+```text
+I would nominate React + TypeScript + Vite and caddy as the proxy
+```
+
+The team chose Caddy; the AI wrote the ADR and compared it with nginx and Traefik.
+
+### 18.2 Result (summary)
+
+- **ADR-0016 (proposed):** Caddy as the only service with a published port; certificates from the operator, or from Caddy's internal certificate authority for local use and the demo; plain HTTP refused instead of redirected; routing of `/api/*`, `/openapi.json` and `/docs` to the API and of everything else to the web client of ADR-0013; a request body limit above the API's upload limit; no proxy timeout and no request buffering; credentials redacted in the access log.
+- **Other changes:** A-4 moved from the assumptions to the decided constraints in `architecture.md`; Caddy named in the container diagram, the dependencies of `mvp.md` §6, ADR-0013 and the comments in `compose.yaml`.
+- **Unchanged:** ADR-0013 stays proposed; this entry records the team's preference for it, not its acceptance.
+
+### 18.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Plain HTTP | Port 80 not published, no redirect | Users who type the host name without `https://` get a connection error instead of a redirect |
+| Certificates | Operator-supplied files; internal certificate authority for the demo | The demo machines must trust Caddy's root certificate; the company may have its own certificate authority |
+| Published ports | Only the proxy; the API's port 8000 moves to a Compose override for development | Changes how the team runs the stack locally once phase 6 starts |
+| Body size limit | 51 MiB by default, from the environment | Must be kept above `INTELLIDOC_MAX_UPLOAD_BYTES` plus 64 KiB when that limit changes |
+
+### 18.4 [Team assessment]
+
+- Is refusing plain HTTP acceptable for the demo, or do we prefer a redirect?
+- Where do the certificates come from on the reference server?
+- Do we mark ADR-0013 and ADR-0016 as accepted now, or with the other ADRs?
+
+## 19. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

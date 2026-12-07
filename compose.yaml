@@ -4,7 +4,7 @@
 # PostgreSQL, RustFS, RabbitMQ, the one-shot migration job, the API (with the outbox relay,
 # search and answers), the processing worker, the embedding service and the answer model service.
 # Planned in later phases (mvp.md §7), not defined yet:
-#   proxy           reverse proxy with TLS (A-4)            phase 6
+#   TLS on the web service, which becomes the Caddy reverse proxy (ADR-0016)  phase 6
 
 name: intellidoc
 
@@ -127,7 +127,7 @@ services:
       INTELLIDOC_ANSWER_CONCURRENCY: ${INTELLIDOC_ANSWER_CONCURRENCY:-2}
       INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
     ports:
-      # Plain HTTP for local use; TLS is terminated by the reverse proxy (planned, A-4).
+      # Plain HTTP for local use; TLS is terminated by the Caddy reverse proxy (planned, ADR-0016).
       - "${API_PORT:-8000}:8000"
     depends_on:
       migrate:
@@ -148,7 +148,7 @@ services:
 
   # Web client (ADR-0013) behind Caddy: serves the single-page app and forwards /api, /docs and
   # /openapi.json to the API on one origin. Plain HTTP for local use and the demo; TLS follows
-  # with the reverse proxy in phase 6 (A-4).
+  # in phase 6, when this service becomes the reverse proxy of ADR-0016.
   web:
     build:
       context: .

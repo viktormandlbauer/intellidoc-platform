@@ -79,7 +79,7 @@ The web client ([ADR-0013](adr/0013-build-web-client-with-react-typescript-and-v
 | Open language model (local), Qwen3-4B-Instruct-2507 on llama.cpp ([ADR-0015](adr/0015-use-qwen3-4b-instruct-as-local-answer-model.md)) | Answer generation (US-13), default | Free, local; RAM depends on model size | Inference competes with OCR and embedding for resources. Compare models against the evaluation set and NFR-9. |
 | External LLM provider (optional, [ADR-0010](adr/0010-generate-answers-locally-with-opt-in-external-provider.md)) | Answer generation (US-13), opt-in alternative via the same interface | Pay per token; no local RAM | Opt-in sends the question and selected passages to the provider. Provider selection, contract tests and outage behaviour are in ADR-0010. |
 | Object storage (RustFS, S3-compatible, local) | Originals | Free, self-hosted (Apache-2.0) | Basic S3 operations and contract tests allow a replacement store ([ADR-0011](adr/0011-store-originals-in-rustfs.md)). |
-| Reverse proxy | TLS termination (NFR-4) | Free | – |
+| Reverse proxy, Caddy (Apache-2.0, [ADR-0016](adr/0016-use-caddy-as-reverse-proxy.md)) | TLS termination (NFR-4), upload size limit | Free, self-hosted; one extra container | Certificates from the operator, or from Caddy's internal certificate authority for local use and the demo, which needs a persistent volume |
 | Docker / Compose | Deployment | Free | – |
 
 The default deployment uses local services. Budget for hosting and for provider fees if external answers are enabled.
