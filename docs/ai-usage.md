@@ -22,6 +22,7 @@ This document records where AI was used in phase 1 (requirements), phase 2 (arch
 | 10 | Phase 2 project skeleton: Compose, migrations, bootstrap, login and user management | `CONTRIBUTING.md`, `mvp.md` §7, ADR-0002, ADR-0004, ERD, US-1, US-2 | Python package, tests, Compose stack, CI workflow, doc updates | *To be completed*; see 10.5 |
 | 11 | Phase 3: repositories, roles, upload, list, download, deactivate | Phase 2 code, `mvp.md` §7, ADR-0005, ADR-0011, ADR-0012, ERD, sequence diagrams §3, §9, §10, US-3 to US-6, US-9 | Access policy, use cases, PostgreSQL and RustFS adapters, migration, tests, Compose and CI changes | *To be completed*; see 11.5 |
 | 12 | Phase 4a: processing pipeline without embeddings | Phase 3 code, `mvp.md` §7, ADR-0007, ADR-0008, ADR-0009, ERD, sequence diagrams §4 to §6, REQ-ING-1 to REQ-ING-4 | Outbox relay, RabbitMQ, worker, Docling child process, chunk table, tests, Compose, image and CI changes | *To be completed*; see 12.5 |
+| 13 | Choice of a front-end framework and ADR draft for a web client | Repository docs (`mvp.md`, `architecture.md`, ADR-0002, ADR-0004) | Comparison of front-end options; ADR-0013 (proposed) | *To be completed*; see 13.4 |
 
 ## 1. Review of the first draft
 
@@ -504,7 +505,40 @@ Two decisions were asked and made by the team: branch from the phase 3 branch an
 - Do we accept the choices in 12.3, especially the image size and the parser limits?
 - Is the temporary no-op embedder clearly enough marked, and is reprocessing after C-2 acceptable?
 
-## 13. Lessons learned [Team]
+## 13. Front-end framework and web client ADR
+
+**Tool:** Claude Code (Anthropic), December 2026.
+
+### 13.1 Prompt
+
+```text
+what frontend framework would be suitable?
+```
+
+Follow-up: `pick React + TypeScript + Vite for the ADR draft`.
+
+### 13.2 Result (summary)
+
+- **Scope reminder:** the AI pointed out that `mvp.md` §5 excludes a graphical interface and that ADR-0002 chose one language to keep the toolchain small, so a web client changes the scope.
+- **Options compared:** React with TypeScript and Vite, Svelte, Jinja2 with HTMX inside the API, Streamlit or NiceGUI, and keeping Swagger UI.
+- **ADR-0013 (proposed):** a static single-page app in `web/`, served by the reverse proxy on the same origin as the API, with types generated from `/openapi.json`, TanStack Query for status polling, the token in `sessionStorage` and pdf.js for opening a hit at its page.
+
+### 13.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Scope | A web client is added at all | `mvp.md` §5 excludes it; the semester plan may not have room |
+| Token storage | `sessionStorage` with a Content Security Policy | Readable by injected scripts; an HttpOnly cookie would need CSRF protection and a change to ADR-0004 |
+| Libraries | `openapi-typescript`, `openapi-fetch`, TanStack Query, `react-pdf`, Playwright | Conventions, but they shape how the team writes the client |
+| Same origin | The reverse proxy serves the client and the API | Depends on the reverse proxy product, which is not chosen yet (A-4) |
+
+### 13.4 [Team assessment]
+
+- Do we want a web client this semester, and if so, after which Musts?
+- Does the team accept a second language and toolchain?
+- Is the token storage acceptable, given NFR-4?
+
+## 14. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?
