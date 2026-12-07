@@ -633,7 +633,7 @@ Q-3). Log the work here and update docs whose behaviour changes.
 
 | Item | AI choice | Why it needs checking |
 |---|---|---|
-| Endpoint shape | `POST /api/v1/search` with a JSON body (query, repository IDs, offset, limit), so queries stay out of access logs; response with `items`, `total`, `offset`, `limit` and `semantic` like the other lists | A `GET` with query parameters is the other common choice; changing it later is an incompatible API change |
+| Endpoint shape | `POST /api/v1/search` with a JSON body (query, repository IDs, offset, limit), so queries stay out of access logs; response with `items`, `total`, `offset`, `limit` and `semantic` like the other lists | Confirmed by the team; a `GET` with query parameters was the alternative, and changing it later is an incompatible API change |
 | Exact-term sub-query | Phrase match of the `simple` configuration, or trigram `word_similarity` ≥ 0.6 for queries of at most 100 characters; only phrase matches count as exact for answers | Tolerance for hyphens and typos versus false matches of similar numbers (e.g. "2024-118"); tune with the exact-term queries of NFR-3 |
 | Ranking parameters | RRF k = 60, weights 1/2/1 (language/exact/vector), 100 candidates per sub-query, minimum similarity 0.5 | Not measured; the NFR-3 evaluation must tune them |
 | Embedding timeout | 1 s for the query | Under worker load the embedding service may miss it, and searches become lexical only; check during the NFR-1 load test |
@@ -650,7 +650,7 @@ Q-3). Log the work here and update docs whose behaviour changes.
 
 ### 15.5 [Team assessment]
 
-- Is `POST /search` the API shape we want for the web client and integrators?
+- `POST /search` with a JSON body was confirmed as the endpoint shape.
 - Are the ranking defaults acceptable until the evaluation set exists?
 - Do the tests cover the permission promise well enough for every role?
 
