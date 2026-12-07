@@ -6,9 +6,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from intellidoc_platform.application.answers import AnswerResult
 from intellidoc_platform.application.documents import DocumentView
 from intellidoc_platform.application.repositories import RepositoryView
 from intellidoc_platform.application.search import SearchResult
+from intellidoc_platform.domain.answers import QUESTION_MAX_LENGTH, Source
 from intellidoc_platform.domain.documents import ProcessingStatus
 from intellidoc_platform.domain.repositories import REPOSITORY_NAME_MAX_LENGTH, Member, Role
 from intellidoc_platform.domain.search import QUERY_MAX_LENGTH, SearchHit
@@ -263,5 +265,88 @@ class SearchResponse(BaseModel):
             total=result.total,
             offset=result.offset,
             limit=result.limit,
+            semantic=result.semantic,
+        )
+
+
+class AnswerRequest(BaseModel):
+    """A question about the documents of all repositories the Principal may search, or of the
+    listed ones."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(
+        min_length=1,
+        max_length=QUESTION_MAX_LENGTH,
+        description="The question in natural language (REQ-ANS-1)",
+        examples=["Wie lang ist die Kündigungsfrist im Rahmenvertrag?"],
+    )
+    repository_ids: list[UUID] | None = Field(
+        default=None,
+        max_length=1000,
+        description=(
+            "Answer only from these repositories; 404 if the Principal has no role in one of "
+            "them. Left out: all repositories the Principal may search."
+        ),
+    )
+
+
+class AnswerSourceResponse(BaseModel):
+    number: int = Field(description="The passage's number n, cited in the answer as [n]")
+    document_id: UUID
+    document_name: str
+    repository_id: UUID
+    repository_name: str
+    page: int = Field(description="Page of the passage (1-based)")
+    cited: bool = Field(description="Whether the answer cites this passage")
+
+    @classmethod
+    def from_source(cls, source: Source) -> "AnswerSourceResponse":
+        return cls(
+            number=source.number,
+            document_id=source.document_id,
+            document_name=source.document_name,
+            repository_id=source.repository_id,
+            repository_name=source.repository_name,
+            page=source.page,
+            cited=source.cited,
+        )
+
+
+NO_ANSWER_MESSAGE = (
+    "No answer is available: the documents you may search contain no relevant passage."
+)
+
+
+class AnswerResponse(BaseModel):
+    answered: bool = Field(
+        description=(
+            "false if no answer is available because no relevant passage was found; then "
+            "`answer` is null and `sources` is empty (REQ-ANS-4)"
+        )
+    )
+    answer: str | None = Field(
+        description="Generated only from the sources' passages, which it cites as [n]"
+    )
+    message: str | None = Field(
+        default=None, description="Why no answer is available; null if `answered` is true"
+    )
+    sources: list[AnswerSourceResponse] = Field(
+        description="Every passage the answer was generated from (REQ-ANS-2), in prompt order"
+    )
+    semantic: bool = Field(
+        description=(
+            "false if the question could not be embedded: only passages containing the "
+            "question's exact terms were considered (ADR-0010)"
+        )
+    )
+
+    @classmethod
+    def from_result(cls, result: AnswerResult) -> "AnswerResponse":
+        return cls(
+            answered=result.answered,
+            answer=result.answer,
+            message=None if result.answered else NO_ANSWER_MESSAGE,
+            sources=[AnswerSourceResponse.from_source(source) for source in result.sources],
             semantic=result.semantic,
         )

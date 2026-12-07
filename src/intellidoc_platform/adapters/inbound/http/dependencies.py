@@ -8,6 +8,7 @@ from fastapi.security import OAuth2PasswordBearer
 from starlette.concurrency import run_in_threadpool
 
 from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
+from intellidoc_platform.application.answers import QuestionAnswering
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.ports import Authenticator, Clock, HealthProbe
@@ -30,6 +31,7 @@ class ApiServices:
     repositories: RepositoryManagement
     documents: DocumentManagement
     search: DocumentSearch
+    answers: QuestionAnswering
     # Directory for temporary upload files; None for the system default (ADR-0012).
     upload_temp_dir: str | None = None
 

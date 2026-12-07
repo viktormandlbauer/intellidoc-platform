@@ -5,8 +5,8 @@ What the system does and why is in the [README](README.md) and [`docs/`](docs/).
 The conventions here are easy to change: change them in the same pull request that needs the change.
 Anything hard to reverse is recorded as an architectural decision in `docs/adr/` instead.
 
-> **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search part of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker and permission-filtered hybrid search (`POST /api/v1/search`).
-> Uploaded documents are converted, chunked, embedded and indexed; generated answers, the evaluation set and the load tests of phase 5 follow.
+> **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search and answer parts of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the answer model service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker, permission-filtered hybrid search (`POST /api/v1/search`) and generated answers with page-level sources (`POST /api/v1/answers`).
+> Uploaded documents are converted, chunked, embedded and indexed; the evaluation set and the load tests of phase 5 and the external answer provider (US-16) follow.
 > Folders and services of later phases are listed below but do not exist yet.
 
 ## Repository layout
@@ -40,7 +40,7 @@ src/intellidoc_platform/
       http/        FastAPI routers, request/response schemas, error mapping
       worker/      job consumer
     outbound/
-      postgres/    metadata repositories, outbox, system settings
+      postgres/    metadata repositories, outbox, system settings (SystemSettings)
       search/      SearchIndex (PostgreSQL with pgvector)
       storage/     ObjectStore (S3 API)
       pdf/         PdfValidator (PDFium) for uploads
@@ -79,6 +79,7 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 | Message broker client | pika (AMQP 0-9-1, publisher confirms, [ADR-0007](docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)) |
 | Document conversion and chunking | Docling with `HybridChunker` (at most 512 tokens of the bge-m3 tokenizer per chunk, headings included; headings without body text kept as chunks), OCR with Tesseract (German and English), [ADR-0008](docs/adr/0008-process-documents-with-docling-in-isolated-child-process.md); its models and the tokenizer are downloaded when the image is built, so the deployment needs no internet access |
 | Embedding service | Hugging Face text-embeddings-inference on CPU serving BAAI/bge-m3 ([ADR-0014](docs/adr/0014-use-bge-m3-as-embedding-model.md)), built from `docker/embedding.Dockerfile` with the model in the image and the input limited to 1,024 tokens to bound its memory; called with httpx2 |
+| Local answer model service | llama.cpp server on CPU serving Qwen3-4B-Instruct-2507 in a 4-bit GGUF quantisation ([ADR-0015](docs/adr/0015-use-qwen3-4b-instruct-as-local-answer-model.md)), built from `docker/answer-model.Dockerfile` with the model in the image; called through its OpenAI-compatible chat completions API with httpx2 ([ADR-0010](docs/adr/0010-generate-answers-locally-with-opt-in-external-provider.md)). CI builds the same image with a small model (`.github/compose.ci.yaml`) |
 | Vector column | pgvector's SQLAlchemy type (`pgvector` package) |
 | Child-process memory monitoring | psutil |
 | Language detection of chunks | lingua ([ADR-0009](docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md)): German and English get their text-search configuration, everything else `simple` |
@@ -110,8 +111,9 @@ uv run pytest tests/integration      # needs the running stack
 ```
 
 The `SearchIndex` suite runs against the in-memory index and PostgreSQL; its PostgreSQL-only tests check stemming per document language and trigram matching, which the in-memory index does not imitate.
-The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set, the RustFS variants of the `ObjectStore` suite only if `INTELLIDOC_TEST_S3_ENDPOINT_URL` is set, the RabbitMQ variants of the `JobPublisher` suite only if `INTELLIDOC_TEST_AMQP_URL` is set, and the service variants of the `Embedder` suite only if `INTELLIDOC_TEST_EMBEDDING_URL` is set (all four always in CI; the embedding tests in the integration job, which builds the embedding image, so the checks job runs `-m "not embedding_service"`).
-`docker compose --profile test up -d postgres-test rustfs-test rabbitmq-test embedding-test` starts a throwaway database, object store, broker and embedding service for them; their URLs and test credentials are in `.env.example`.
+The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set, the RustFS variants of the `ObjectStore` suite only if `INTELLIDOC_TEST_S3_ENDPOINT_URL` is set, the RabbitMQ variants of the `JobPublisher` suite only if `INTELLIDOC_TEST_AMQP_URL` is set, the service variants of the `Embedder` suite only if `INTELLIDOC_TEST_EMBEDDING_URL` is set, and those of the `AnswerModel` suite only if `INTELLIDOC_TEST_ANSWER_MODEL_URL` is set (all five always in CI; the embedding and answer model tests in the integration job, which builds their images, so the checks job runs `-m "not embedding_service and not answer_model_service"`).
+`docker compose --profile test up -d postgres-test rustfs-test rabbitmq-test embedding-test answer-model-test` starts a throwaway database, object store, broker, embedding service and answer model service for them; their URLs and test credentials are in `.env.example`.
+CI runs the answer model service with a small model (`COMPOSE_FILE=compose.yaml:.github/compose.ci.yaml`), so the integration and contract tests there check permissions, sources and the protocol, not answer quality.
 The `DocumentParser` contract tests use stub converters; the real Docling and Tesseract run in the integration tests inside the image.
 
 Documentation:

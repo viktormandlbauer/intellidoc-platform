@@ -180,3 +180,19 @@ Index(
     postgresql_using="hnsw",
     postgresql_ops={"embedding": "vector_cosine_ops"},
 )
+
+ANSWER_PROVIDERS = ("local", "external")
+
+# System-wide settings (diagrams/erd.md, ADR-0010). The migration creates answer_provider = local.
+system_settings = Table(
+    "system_settings",
+    metadata,
+    Column("name", Text, primary_key=True),
+    Column("value", Text, nullable=False),
+    # The Global Admin who changed it last; empty for the migration's default.
+    Column("updated_by", UUID(as_uuid=True), ForeignKey("users.id"), nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint(
+        f"name <> 'answer_provider' OR value IN {ANSWER_PROVIDERS!r}", name="answer_provider"
+    ),
+)

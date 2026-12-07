@@ -40,7 +40,14 @@ def clean_postgres(postgres_engine: Engine) -> Engine:
         connection.execute(
             text(
                 "TRUNCATE users, repositories, repository_memberships, documents, outbox_jobs,"
-                " chunks"
+                " chunks, system_settings"
+            )
+        )
+        # The settings as the migration leaves them (v0005).
+        connection.execute(
+            text(
+                "INSERT INTO system_settings (name, value, updated_by, updated_at)"
+                " VALUES ('answer_provider', 'local', NULL, now())"
             )
         )
     return postgres_engine
@@ -91,4 +98,19 @@ def embedding_url() -> str:
         if os.environ.get("CI"):
             pytest.fail("INTELLIDOC_TEST_EMBEDDING_URL must be set in CI")
         pytest.skip("INTELLIDOC_TEST_EMBEDDING_URL is not set")
+    return url
+
+
+@pytest.fixture(scope="session")
+def answer_model_url() -> str:
+    """Base URL of an OpenAI-compatible answer model service for the AnswerModel contract, e.g.
+    answer-model-test in compose.yaml (``http://127.0.0.1:8082/v1``). Skipped if
+    INTELLIDOC_TEST_ANSWER_MODEL_URL is unset, except in CI. CI's checks job deselects these
+    tests (marker ``answer_model_service``); its integration job runs them.
+    """
+    url = os.environ.get("INTELLIDOC_TEST_ANSWER_MODEL_URL")
+    if not url:
+        if os.environ.get("CI"):
+            pytest.fail("INTELLIDOC_TEST_ANSWER_MODEL_URL must be set in CI")
+        pytest.skip("INTELLIDOC_TEST_ANSWER_MODEL_URL is not set")
     return url

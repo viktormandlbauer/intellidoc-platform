@@ -1,0 +1,16 @@
+# CI override of compose.yaml (code.yml sets COMPOSE_FILE=compose.yaml:.github/compose.ci.yaml).
+# The answer model service is built with Qwen2.5-0.5B-Instruct (Apache-2.0, about 0.5 GB) instead
+# of the default model (ADR-0015): the same llama.cpp server and API, so the integration and
+# AnswerModel contract tests check the protocol, permissions and sources within the runner's time
+# and memory, but not answer quality, which the NFR-3 evaluation checks with the default model.
+services:
+  answer-model:
+    build:
+      args: &tiny-model
+        MODEL_REPO: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+        MODEL_REVISION: 9217f5db79a29953eb74d5343926648285ec7e67
+        MODEL_FILE: qwen2.5-0.5b-instruct-q4_k_m.gguf
+        MODEL_ALIAS: qwen2.5-0.5b-instruct
+  answer-model-test:
+    build:
+      args: *tiny-model

@@ -118,6 +118,7 @@ markers = [
     "s3: needs an S3-compatible store such as RustFS (INTELLIDOC_TEST_S3_ENDPOINT_URL)",
     "rabbitmq: needs a RabbitMQ broker (INTELLIDOC_TEST_AMQP_URL)",
     "embedding_service: needs the embedding service (INTELLIDOC_TEST_EMBEDDING_URL); in CI it runs in the integration job, which builds its image",
+    "answer_model_service: needs an answer model service (INTELLIDOC_TEST_ANSWER_MODEL_URL); in CI it runs in the integration job, which builds its image",
 ]
 filterwarnings = [
     # pika 1.5 deprecates BlockingConnection for its new thread-safe Connection; the queue
