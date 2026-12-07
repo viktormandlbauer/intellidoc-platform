@@ -25,6 +25,9 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
+# The app runs from the uv virtual environment and never needs the base image's pip, which
+# brings its own vendored packages (urllib3, msgpack, setuptools) that the Trivy scan reports.
+RUN python -m pip uninstall --yes pip
 RUN useradd --system --uid 10001 --no-create-home intellidoc
 COPY --from=build /app/.venv /app/.venv
 COPY --from=build /opt/docling-models /opt/docling-models

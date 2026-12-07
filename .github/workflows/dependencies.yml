@@ -1,4 +1,4 @@
-# Checks dependencies for known vulnerabilities: the Python packages in uv.lock and the OS packages in the app image.
+# Checks dependencies for known vulnerabilities: the Python packages in uv.lock (pip-audit) and everything installed in the app image (Trivy).
 # Updates are proposed by Dependabot (.github/dependabot.yml); code scanning is in codeql.yml.
 name: Dependencies
 
@@ -37,14 +37,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -f docker/app.Dockerfile -t intellidoc-platform:scan .
-      # OS packages only; the Python packages are audited above.
+      # OS and Python packages in the image, including those outside uv.lock (such as anything the base image brings).
       # Unfixed vulnerabilities are skipped: they cannot be fixed by an update and would block every build.
       # Third-party action pinned to a commit (CodeQL); bump the hash and the comment together.
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: intellidoc-platform:scan
           scanners: vuln
-          pkg-types: os
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
