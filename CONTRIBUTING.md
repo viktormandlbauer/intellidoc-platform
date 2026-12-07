@@ -84,7 +84,7 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 | Language detection of chunks | lingua ([ADR-0009](docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md)): German and English get their text-search configuration, everything else `simple` |
 | PyTorch | CPU-only wheels from the PyTorch index (`[tool.uv.sources]` in `pyproject.toml`), so the image carries no CUDA libraries |
 | Dependency rule | import-linter |
-| Dependency vulnerabilities | pip-audit for Python packages, Trivy for the OS and Python packages in the image, Dependabot for updates ([`.github/dependabot.yml`](.github/dependabot.yml)) |
+| Dependency vulnerabilities | pip-audit for Python packages, Trivy for everything installed in the app and embedding images, Dependabot for updates ([`.github/dependabot.yml`](.github/dependabot.yml)) |
 | Markdown | markdownlint-cli2 ([`.markdownlint-cli2.yaml`](.markdownlint-cli2.yaml)), lychee for links |
 | Requirement and ADR IDs | [`scripts/check_ids.py`](scripts/check_ids.py) |
 
@@ -126,7 +126,7 @@ python3 scripts/check_ids.py
 npx markdownlint-cli2
 ```
 
-CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, [`code.yml`](.github/workflows/code.yml) for code (including the integration tests against the compose stack), [`codeql.yml`](.github/workflows/codeql.yml) for code scanning, and [`dependencies.yml`](.github/workflows/dependencies.yml) for known vulnerabilities in the Python packages and the image (both also weekly).
+CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, [`code.yml`](.github/workflows/code.yml) for code (including the integration tests against the compose stack), [`codeql.yml`](.github/workflows/codeql.yml) for code scanning, and [`dependencies.yml`](.github/workflows/dependencies.yml) for known vulnerabilities in the Python packages and the images (both also weekly).
 
 ## Code conventions
 
