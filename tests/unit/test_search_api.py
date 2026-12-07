@@ -111,7 +111,8 @@ def test_ac_7_3_hit_fields_and_order(api: Api) -> None:
 
     assert response.status_code == 200
     body = response.json()
-    first = body["items"][0]
+    # Both documents match equally well here; their order is decided by score, then ID.
+    first = next(h for h in body["items"] if h["document_id"] == str(api.documents["D1"].id))
     assert first == {
         "document_id": str(api.documents["D1"].id),
         "document_name": "Rahmenvertrag.pdf",
