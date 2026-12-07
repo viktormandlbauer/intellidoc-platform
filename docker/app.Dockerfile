@@ -21,11 +21,16 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.13-slim-trixie
+# Security fixes that Debian published after the base image was built; the Trivy scan in dependencies.yml checks for them.
 # Tesseract with German and English for OCR of pages without a text layer (ADR-0008).
 RUN apt-get update \
+    && apt-get upgrade --yes --no-install-recommends \
     && apt-get install --yes --no-install-recommends \
         tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
+# The app runs from the uv virtual environment and never needs the base image's pip, which
+# brings its own vendored packages (urllib3, msgpack, setuptools) that the Trivy scan reports.
+RUN python -m pip uninstall --yes pip
 RUN useradd --system --uid 10001 --no-create-home intellidoc
 COPY --from=build /app/.venv /app/.venv
 COPY --from=build /opt/docling-models /opt/docling-models

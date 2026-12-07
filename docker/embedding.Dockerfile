@@ -5,6 +5,11 @@
 
 FROM ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1
 
+# Security fixes that Debian published after the base image was built; the Trivy scan in dependencies.yml checks for them.
+RUN apt-get update \
+    && apt-get upgrade --yes --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 # A pinned revision: a new upload of the model cannot change the vectors unnoticed.
 ARG MODEL_ID=BAAI/bge-m3
 ARG MODEL_REVISION=5617a9f61b028005a4858fdac845db406aefb181

@@ -98,6 +98,7 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 | Language detection of chunks | lingua ([ADR-0009](docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md)): German and English get their text-search configuration, everything else `simple` |
 | PyTorch | CPU-only wheels from the PyTorch index (`[tool.uv.sources]` in `pyproject.toml`), so the image carries no CUDA libraries |
 | Dependency rule | import-linter |
+| Dependency vulnerabilities | pip-audit for Python packages, Trivy for everything installed in the app and embedding images, Dependabot for updates ([`.github/dependabot.yml`](.github/dependabot.yml)) |
 | Markdown | markdownlint-cli2 ([`.markdownlint-cli2.yaml`](.markdownlint-cli2.yaml)), lychee for links |
 | Requirement and ADR IDs | [`scripts/check_ids.py`](scripts/check_ids.py) |
 | Web client | Node.js 22, npm (`web/package-lock.json` committed), React, TypeScript 5.9 in strict mode, Vite, Mantine, TanStack Query, React Router, react-pdf (pdf.js) |
@@ -141,7 +142,11 @@ uv run mypy src
 uv run lint-imports
 uv run pytest tests/unit tests/contract
 uv run pytest tests/integration      # needs the running stack
+uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements-txt | sed 's/+cpu//' | uv run pip-audit --disable-pip --no-deps --strict -r /dev/stdin
 ```
+
+The last line checks the runtime dependencies in `uv.lock` for known vulnerabilities; the CPU builds of torch are audited as their upstream version, since PyPI does not know `+cpu`.
+It needs a POSIX shell (Git Bash on Windows).
 
 The `SearchIndex` suite runs against the in-memory index and PostgreSQL; its PostgreSQL-only tests check stemming per document language and trigram matching, which the in-memory index does not imitate.
 The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set, the RustFS variants of the `ObjectStore` suite only if `INTELLIDOC_TEST_S3_ENDPOINT_URL` is set, the RabbitMQ variants of the `JobPublisher` suite only if `INTELLIDOC_TEST_AMQP_URL` is set, the service variants of the `Embedder` suite only if `INTELLIDOC_TEST_EMBEDDING_URL` is set, and those of the `AnswerModel` suite only if `INTELLIDOC_TEST_ANSWER_MODEL_URL` is set (all five always in CI; the embedding and answer model tests in the integration job, which builds their images, so the checks job runs `-m "not embedding_service and not answer_model_service"`).
@@ -165,7 +170,7 @@ python3 scripts/check_ids.py
 npx markdownlint-cli2
 ```
 
-CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, [`code.yml`](.github/workflows/code.yml) for code (including the integration tests against the compose stack), and [`codeql.yml`](.github/workflows/codeql.yml) for security scanning.
+CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, [`code.yml`](.github/workflows/code.yml) for code (including the integration tests against the compose stack), [`codeql.yml`](.github/workflows/codeql.yml) for code scanning, and [`dependencies.yml`](.github/workflows/dependencies.yml) for known vulnerabilities in the Python packages and the images (both also weekly).
 
 ## Code conventions
 
