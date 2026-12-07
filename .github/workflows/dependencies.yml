@@ -1,0 +1,45 @@
+# Checks dependencies for known vulnerabilities: the Python packages in uv.lock and the OS packages in the app image.
+# Updates are proposed by Dependabot (.github/dependabot.yml); code scanning is in codeql.yml.
+name: Dependencies
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  # Weekly run, so vulnerabilities published since the last change are found without a new commit.
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Audit Python dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      # Only the runtime dependencies that ship in the image, with the exact versions and hashes from uv.lock.
+      - run: uv export --frozen --no-dev --no-emit-project --format requirements-txt | uv run pip-audit --disable-pip --strict -r /dev/stdin
+
+  image:
+    name: Scan the app image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f docker/app.Dockerfile -t intellidoc-platform:scan .
+      # OS packages only; the Python packages are audited above.
+      # Unfixed vulnerabilities are skipped: they cannot be fixed by an update and would block every build.
+      # Third-party action pinned to a commit (CodeQL); bump the hash and the comment together.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: intellidoc-platform:scan
+          scanners: vuln
+          pkg-types: os
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

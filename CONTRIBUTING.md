@@ -72,6 +72,7 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 | Tests | pytest |
 | Database migrations | Alembic |
 | Dependency rule | import-linter |
+| Dependency vulnerabilities | pip-audit for Python packages, Trivy for the image's OS packages, Dependabot for updates ([`.github/dependabot.yml`](.github/dependabot.yml)) |
 | Markdown | markdownlint-cli2 ([`.markdownlint-cli2.yaml`](.markdownlint-cli2.yaml)), lychee for links |
 | Requirement and ADR IDs | [`scripts/check_ids.py`](scripts/check_ids.py) |
 
@@ -95,7 +96,10 @@ uv run mypy src
 uv run lint-imports
 uv run pytest tests/unit tests/contract
 uv run pytest tests/integration      # needs the running stack
+uv export --frozen --no-dev --no-emit-project --format requirements-txt | uv run pip-audit --disable-pip --strict -r /dev/stdin
 ```
+
+The last line checks the runtime dependencies in `uv.lock` for known vulnerabilities; it needs a POSIX shell (Git Bash on Windows).
 
 The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set (always in CI).
 `docker compose --profile test up -d postgres-test` starts a throwaway database for them; its URL is in `.env.example`.
@@ -107,7 +111,7 @@ python3 scripts/check_ids.py
 npx markdownlint-cli2
 ```
 
-CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, [`code.yml`](.github/workflows/code.yml) for code (including the integration tests against the compose stack), and [`codeql.yml`](.github/workflows/codeql.yml) for security scanning.
+CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentation, [`code.yml`](.github/workflows/code.yml) for code (including the integration tests against the compose stack), [`codeql.yml`](.github/workflows/codeql.yml) for code scanning, and [`dependencies.yml`](.github/workflows/dependencies.yml) for known vulnerabilities in the Python packages and the image (both also weekly).
 
 ## Code conventions
 
