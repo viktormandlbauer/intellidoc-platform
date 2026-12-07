@@ -7,6 +7,7 @@ Anything hard to reverse is recorded as an architectural decision in `docs/adr/`
 
 > **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search and answer parts of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the answer model service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker, permission-filtered hybrid search (`POST /api/v1/search`) and generated answers with page-level sources (`POST /api/v1/answers`).
 > Uploaded documents are converted, chunked, embedded and indexed; the evaluation set and the load tests of phase 5 and the external answer provider (US-16) follow.
+> The web client (`web/`, [ADR-0013](docs/adr/0013-build-web-client-with-react-typescript-and-vite.md)) covers every role's workflows for the demo; it is served with the API on one origin over plain HTTP until the reverse proxy with TLS follows in phase 6 (A-4).
 > Folders and services of later phases are listed below but do not exist yet.
 
 ## Repository layout
@@ -17,7 +18,8 @@ pyproject.toml, uv.lock        one Python package for the API and the worker
 compose.yaml                   the services of architecture.md §3
 .env.example                   every configuration variable, with comments
 alembic.ini                    Alembic CLI configuration for creating new migrations
-docker/                        Dockerfiles (API/worker, embedding service, answer model), reverse proxy config
+docker/                        Dockerfiles (API/worker, embedding service, answer model, web client), Caddy config
+web/                           web client: React, TypeScript, Vite, Mantine (ADR-0013); see below
 src/intellidoc_platform/       application code, see below
 tests/
   unit/                        domain and use cases with in-memory adapters
@@ -25,7 +27,7 @@ tests/
   integration/                 against the running containers, incl. the permission tests
 evaluation/                    search and answer evaluation set (queries, questions, expected documents and pages), scripts, corpus manifest
 docs/                          requirements, MVP, architecture, ADRs, AI usage
-scripts/                       repository tooling, e.g. check_ids.py
+scripts/                       repository tooling, e.g. check_ids.py, export_openapi.py
 .github/workflows/             CI
 ```
 
@@ -62,6 +64,17 @@ The one-shot migration job (`python -m intellidoc_platform.bootstrap.migrate`) a
 Neither `domain` nor `application` imports FastAPI, SQLAlchemy, AMQP, S3 or Docling libraries.
 import-linter enforces this in CI; the contracts are in `pyproject.toml` and list each forbidden library, so add a new infrastructure library there when you add it.
 
+The web client is a single-page app that uses only the public API:
+
+```text
+web/
+  openapi.json     copy of the API's OpenAPI specification (scripts/export_openapi.py)
+  src/api/         schema.d.ts generated from openapi.json, the fetch client (bearer token, 401 handling), shared queries
+  src/auth/        login state and the role checks that decide which controls are shown
+  src/pages/       one component per route: search and answers, repositories, documents, PDF viewer, users
+  src/components/  layout and the panels of a repository (documents and upload, members, settings)
+```
+
 Test corpus PDFs are not committed while their source is still open; `evaluation/` holds a manifest and a script that downloads them.
 
 ## Tooling
@@ -87,6 +100,10 @@ Test corpus PDFs are not committed while their source is still open; `evaluation
 | Dependency rule | import-linter |
 | Markdown | markdownlint-cli2 ([`.markdownlint-cli2.yaml`](.markdownlint-cli2.yaml)), lychee for links |
 | Requirement and ADR IDs | [`scripts/check_ids.py`](scripts/check_ids.py) |
+| Web client | Node.js 22, npm (`web/package-lock.json` committed), React, TypeScript 5.9 in strict mode, Vite, Mantine, TanStack Query, React Router, react-pdf (pdf.js) |
+| Web client API types | openapi-typescript and openapi-fetch, generated from `web/openapi.json` |
+| Web client linting and tests | oxlint, Vitest with Testing Library |
+| Web client serving | Caddy (`docker/caddy/Caddyfile`): the static build, and `/api`, `/docs` and `/openapi.json` forwarded to the API |
 
 ## Local setup
 
@@ -97,6 +114,22 @@ docker compose up --build  # start the stack; the API is at http://localhost:800
 ```
 
 Swagger UI is at `/docs`: use "Authorize" with the bootstrap credentials to call the protected endpoints.
+
+The web client is at <http://localhost:8080> (`WEB_PORT`); log in with the bootstrap credentials.
+For development with hot reload, run it with Vite, which forwards `/api`, `/docs` and `/openapi.json` to the API on `localhost:8000`:
+
+```sh
+cd web
+npm ci
+npm run dev                # http://localhost:5173
+```
+
+After a change to the API's routes or schemas, update the web client's types in the same pull request:
+
+```sh
+uv run python scripts/export_openapi.py web/openapi.json
+cd web && npm run generate:api
+```
 
 ## Checks before pushing
 
@@ -115,6 +148,15 @@ The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATAB
 `docker compose --profile test up -d postgres-test rustfs-test rabbitmq-test embedding-test answer-model-test` starts a throwaway database, object store, broker, embedding service and answer model service for them; their URLs and test credentials are in `.env.example`.
 CI runs the answer model service with a small model (`COMPOSE_FILE=compose.yaml:.github/compose.ci.yaml`), so the integration and contract tests there check permissions, sources and the protocol, not answer quality.
 The `DocumentParser` contract tests use stub converters; the real Docling and Tesseract run in the integration tests inside the image.
+
+Web client:
+
+```sh
+cd web
+npm run typecheck && npm run lint && npm test && npm run build
+```
+
+CI fails if `web/openapi.json` differs from the API's specification or `web/src/api/schema.d.ts` from `web/openapi.json`.
 
 Documentation:
 
@@ -137,6 +179,7 @@ CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentat
   An operation the Principal's role does not permit returns 403; a repository or document the Principal has no role for returns 404, so its existence is not disclosed.
 - **Permission filter:** search and answers get their scope only from the access policy as a `RepositoryScope`; never add a query path without it.
 - **Types:** all functions are type-annotated; `Any` and `type: ignore` need a comment with the reason.
+- **Web client:** it calls only the public API through the generated types; it hides controls the user's role does not permit, but every permission decision stays in the API. Text from documents and the API is rendered as text, never as HTML (ADR-0013).
 
 ## Tests
 

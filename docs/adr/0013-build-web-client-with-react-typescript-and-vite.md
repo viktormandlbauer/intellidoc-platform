@@ -63,7 +63,7 @@ Chosen option: "React with TypeScript and Vite, as a static single-page app", be
 
 ### Confirmation
 
-* A CI job in `code.yml` (or its own workflow) runs `npm ci`, type checking (`tsc --noEmit`), ESLint, unit tests and `vite build` for `web/`.
+* A CI job in `code.yml` (or its own workflow) runs `npm ci`, type checking (`tsc -b`), linting (oxlint, the linter of Vite's template), unit tests and `vite build` for `web/`.
 * The same job exports the OpenAPI specification from the application, regenerates the TypeScript types and fails if they differ from the committed file.
 * A smoke test with Playwright against the Compose stack covers login, upload until `indexed`, search, opening a hit at its page, and logout after a 401.
 * Code review checks that the client renders no API text as HTML and that no permission decision exists only in the client.
