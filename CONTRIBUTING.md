@@ -7,7 +7,7 @@ Anything hard to reverse is recorded as an architectural decision in `docs/adr/`
 
 > **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search and answer parts of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the answer model service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker, permission-filtered hybrid search (`POST /api/v1/search`) and generated answers with page-level sources (`POST /api/v1/answers`).
 > Uploaded documents are converted, chunked, embedded and indexed; the evaluation set and the load tests of phase 5 and the external answer provider (US-16) follow.
-> The web client (`web/`, [ADR-0013](docs/adr/0013-build-web-client-with-react-typescript-and-vite.md)) covers every role's workflows for the demo; it is served with the API on one origin over plain HTTP until the reverse proxy with TLS follows in phase 6 (A-4).
+> The web client (`web/`, [ADR-0013](docs/adr/0013-build-web-client-with-react-typescript-and-vite.md)) covers every role's workflows for the demo; it is served with the API on one origin over plain HTTP until phase 6 adds TLS to it as the reverse proxy of [ADR-0016](docs/adr/0016-use-caddy-as-reverse-proxy.md).
 > Folders and services of later phases are listed below but do not exist yet.
 
 ## Repository layout

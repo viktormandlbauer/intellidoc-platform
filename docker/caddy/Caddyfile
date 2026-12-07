@@ -1,6 +1,6 @@
 # Serves the web client (ADR-0013) and forwards the API on the same origin, so the API needs no
 # CORS configuration. Plain HTTP for local use and the demo; TLS termination, refusing plain
-# HTTP and certificates follow with the reverse proxy decision (A-4) in phase 6.
+# HTTP and certificates follow in phase 6, when this becomes the reverse proxy of ADR-0016.
 
 {
 	admin off

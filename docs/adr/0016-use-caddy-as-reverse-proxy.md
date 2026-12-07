@@ -33,7 +33,7 @@ Which product is the reverse proxy?
 
 Chosen option: "Caddy", because it is the only option that terminates TLS with managed certificates, serves the web client's static files and forwards to the API from one short configuration, and its defaults already fit the API: request bodies are streamed, responses have no timeout, and credentials are redacted in its logs.
 
-* **Service:** a `proxy` service in Compose with the official `caddy` image and a Caddyfile in `docker/caddy/`; the site address and the certificate paths come from the environment.
+* **Service:** the Compose service `web` (`docker/web.Dockerfile` on the official `caddy` image, Caddyfile in `docker/caddy/`), which already serves the web client and forwards to the API over plain HTTP, becomes the reverse proxy; the site address and the certificate paths come from the environment.
   Only the proxy publishes a port to the host (443); the API, Swagger UI and the other services are reachable only through the proxy or the Compose network.
   Publishing the API's port 8000 for local development moves to a Compose override file.
 * **TLS:** the operator supplies a certificate and key for the server's host name, mounted read-only.
@@ -93,5 +93,5 @@ Chosen option: "Caddy", because it is the only option that terminates TLS with m
 
 ## More Information
 
-* The `proxy` service is implemented in phase 6 (`mvp.md` §7); until then the API is published on port 8000 over plain HTTP for local use only.
+* Phase 6 (`mvp.md` §7) adds TLS, refuses plain HTTP and removes the API's published port; until then the `web` service and the API are published over plain HTTP for local use and the demo only.
 * Revisit if the deployment moves to an orchestrator such as Kubernetes (A-7), where an ingress controller may take over TLS termination; the Caddyfile's routing then moves to the ingress or Caddy runs behind it.
