@@ -15,10 +15,14 @@ from docling.datamodel.pipeline_options import PdfPipelineOptions, TesseractCliO
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.transforms.chunker.doc_chunk import DocMeta
 from docling_core.transforms.chunker.hierarchical_chunker import HierarchicalChunker
+from docling_core.types.doc.document import DoclingDocument
+from docling_core.types.doc.items.node import DocItem
+from docling_core.types.doc.labels import DocItemLabel
 
 from intellidoc_platform.domain.documents import ParsedChunk
 
 DEFAULT_OCR_LANGUAGES = ("deu", "eng")
+_HEADING_LABELS = frozenset({DocItemLabel.TITLE, DocItemLabel.SECTION_HEADER})
 
 
 class DoclingConverter:
@@ -46,18 +50,40 @@ class DoclingConverter:
     def convert(self, source: Path, report_converted: Callable[[], None]) -> list[ParsedChunk]:
         result = self._converter.convert(source, raises_on_error=True)
         report_converted()
-        chunks = []
-        for chunk in self._chunker.chunk(result.document):
-            text = self._chunker.contextualize(chunk).strip()
-            meta = chunk.meta
-            if not text or not isinstance(meta, DocMeta):
-                continue
-            pages = [p.page_no for item in meta.doc_items for p in item.prov]
-            chunks.append(
-                ParsedChunk(
-                    text=text,
-                    page=min(pages) if pages else 1,
-                    headings=tuple(meta.headings or ()),
-                )
+        return chunk_document(result.document, self._chunker)
+
+
+def chunk_document(
+    document: DoclingDocument, chunker: HierarchicalChunker | None = None
+) -> list[ParsedChunk]:
+    """Chunks in document order: the chunker's, plus headings that head no body text."""
+    chunker = chunker or HierarchicalChunker()
+    position = {item.self_ref: index for index, (item, _) in enumerate(document.iterate_items())}
+    found: list[tuple[int, ParsedChunk]] = []
+    used_headings: set[str] = set()
+    for chunk in chunker.chunk(document):
+        text = chunker.contextualize(chunk).strip()
+        meta = chunk.meta
+        if not text or not isinstance(meta, DocMeta):
+            continue
+        headings = tuple(meta.headings or ())
+        used_headings.update(headings)
+        first = min(position.get(item.self_ref, len(position)) for item in meta.doc_items)
+        found.append((first, ParsedChunk(text=text, page=_page(meta.doc_items), headings=headings)))
+    # Matched by text, so a heading repeated elsewhere with body text counts as used.
+    for item, _ in document.iterate_items():
+        if not isinstance(item, DocItem) or item.label not in _HEADING_LABELS:
+            continue
+        text = getattr(item, "text", "").strip()
+        if text and text not in used_headings:
+            used_headings.add(text)
+            found.append(
+                (position[item.self_ref], ParsedChunk(text=text, page=_page([item]), headings=()))
             )
-        return chunks
+    found.sort(key=lambda entry: entry[0])
+    return [chunk for _, chunk in found]
+
+
+def _page(items: Sequence[DocItem]) -> int:
+    pages = [provenance.page_no for item in items for provenance in item.prov]
+    return min(pages) if pages else 1
