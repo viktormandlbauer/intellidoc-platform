@@ -5,8 +5,8 @@ What the system does and why is in the [README](README.md) and [`docs/`](docs/).
 The conventions here are easy to change: change them in the same pull request that needs the change.
 Anything hard to reverse is recorded as an architectural decision in `docs/adr/` instead.
 
-> **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay and the processing worker.
-> Uploaded documents are converted, chunked, embedded and indexed; search and answers follow in phase 5.
+> **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search part of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker and permission-filtered hybrid search (`POST /api/v1/search`).
+> Uploaded documents are converted, chunked, embedded and indexed; generated answers, the evaluation set and the load tests of phase 5 follow.
 > Folders and services of later phases are listed below but do not exist yet.
 
 ## Repository layout
@@ -109,6 +109,7 @@ uv run pytest tests/unit tests/contract
 uv run pytest tests/integration      # needs the running stack
 ```
 
+The `SearchIndex` suite runs against the in-memory index and PostgreSQL; its PostgreSQL-only tests check stemming per document language and trigram matching, which the in-memory index does not imitate.
 The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set, the RustFS variants of the `ObjectStore` suite only if `INTELLIDOC_TEST_S3_ENDPOINT_URL` is set, the RabbitMQ variants of the `JobPublisher` suite only if `INTELLIDOC_TEST_AMQP_URL` is set, and the service variants of the `Embedder` suite only if `INTELLIDOC_TEST_EMBEDDING_URL` is set (all four always in CI; the embedding tests in the integration job, which builds the embedding image, so the checks job runs `-m "not embedding_service"`).
 `docker compose --profile test up -d postgres-test rustfs-test rabbitmq-test embedding-test` starts a throwaway database, object store, broker and embedding service for them; their URLs and test credentials are in `.env.example`.
 The `DocumentParser` contract tests use stub converters; the real Docling and Tesseract run in the integration tests inside the image.

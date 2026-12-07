@@ -85,6 +85,9 @@ ignore = ["N818"]
 [tool.ruff.lint.per-file-ignores]
 # Tests use assert, fixed test passwords and test-only secrets.
 "tests/**" = ["S101", "S105", "S106", "S311"]
+# The hybrid search statement is assembled from fixed SQL fragments; every value is a bind
+# parameter.
+"src/intellidoc_platform/adapters/outbound/search/postgres_index.py" = ["S608"]
 
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI dependency markers are evaluated once per function definition by design.

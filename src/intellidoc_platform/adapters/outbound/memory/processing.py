@@ -55,7 +55,8 @@ class FixedLanguageDetector:
 class HashingEmbedder:
     """Deterministic unit vectors derived from the text; equal texts give equal vectors.
 
-    Not semantic: only for tests that check where vectors go, not what they mean.
+    Not semantic: only for tests that check where vectors go, not what they mean. A query listed
+    in ``aliases`` is embedded as its alias, so a test can stand in for a semantic match.
     ``available = False`` simulates an unreachable embedding service.
     """
 
@@ -64,6 +65,8 @@ class HashingEmbedder:
     def __init__(self) -> None:
         self.available = True
         self.calls: list[list[str]] = []
+        self.queries: list[str] = []
+        self.aliases: dict[str, str] = {}
 
     def embed_passages(self, texts: Sequence[str], *, timeout: float) -> list[Embedding]:
         self._check(timeout)
@@ -71,8 +74,9 @@ class HashingEmbedder:
         return [hash_vector(text) for text in texts]
 
     def embed_query(self, text: str, *, timeout: float) -> Embedding:
+        self.queries.append(text)
         self._check(timeout)
-        return hash_vector(text)
+        return hash_vector(self.aliases.get(text, text))
 
     def _check(self, timeout: float) -> None:
         if timeout <= 0:

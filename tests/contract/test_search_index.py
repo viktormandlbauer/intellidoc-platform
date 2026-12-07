@@ -1,0 +1,433 @@
+"""Contract of the SearchIndex port (ADR-0005, ADR-0009), for the in-memory and the PostgreSQL
+adapter.
+
+Vectors come from ``hash_vector``: equal texts give equal vectors (similarity 1), different
+texts nearly orthogonal ones (similarity about 0), so a "concept" shared by a chunk and a query
+stands in for a semantic match that shares no word. A few PostgreSQL-only tests at the end check
+linguistic details the in-memory adapter does not imitate (stemming, trigrams).
+"""
+
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import Engine
+
+from intellidoc_platform.adapters.outbound.memory.metadata import InMemoryStore
+from intellidoc_platform.adapters.outbound.memory.processing import hash_vector
+from intellidoc_platform.adapters.outbound.memory.search import InMemorySearchIndex
+from intellidoc_platform.adapters.outbound.postgres.unit_of_work import PostgresUnitOfWork
+from intellidoc_platform.adapters.outbound.search.postgres_index import PostgresSearchIndex
+from intellidoc_platform.application.ports import SearchIndex, UnitOfWork, UnitOfWorkFactory
+from intellidoc_platform.domain.access import RepositoryScope, repository_scope
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    Document,
+    ProcessingStatus,
+    TextSearchConfig,
+)
+from intellidoc_platform.domain.repositories import Repository, RepositoryName
+from intellidoc_platform.domain.search import Ranking, SearchQuery
+from tests.helpers import add_users, make_user
+
+MODEL = "test/model"
+RANKING = Ranking(candidates=20, min_similarity=0.5)
+T0 = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
+TERM = "2024-117"
+TERM_TEXT = "Rahmenvertrag 2024-117 über die Lieferung von Ersatzteilen."
+FILLER = "Allgemeine Bestimmungen zur Zusammenarbeit der Vertragsparteien."
+
+
+@dataclass(frozen=True)
+class Text:
+    """A chunk's text and, optionally, the concept its vector stands for."""
+
+    text: str
+    concept: str | None = None
+    model: str | None = MODEL
+    page: int | None = None
+
+
+@dataclass
+class Corpus:
+    unit_of_work: UnitOfWorkFactory
+    index: SearchIndex
+    uploader_id: UUID = field(default_factory=uuid4)
+    repositories: dict[str, Repository] = field(default_factory=dict)
+
+    def repository(self, name: str, *, active: bool = True) -> Repository:
+        repository = Repository(id=uuid4(), name=RepositoryName(name), active=active)
+        with self.unit_of_work() as uow:
+            uow.repositories.add(repository)
+            uow.commit()
+        self.repositories[name] = repository
+        return repository
+
+    def document(
+        self,
+        repository: str,
+        *texts: str | Text,
+        name: str = "Vertrag.pdf",
+        status: ProcessingStatus = ProcessingStatus.INDEXED,
+        active: bool = True,
+        config: TextSearchConfig = TextSearchConfig.GERMAN,
+    ) -> Document:
+        document = Document(
+            id=uuid4(),
+            repository_id=self.repositories[repository].id,
+            uploader_id=self.uploader_id,
+            name=name,
+            size_bytes=100,
+            sha256="ab" * 32,
+            uploaded_at=T0,
+            active=active,
+            processing_status=status,
+        )
+        chunks = []
+        for seq, item in enumerate(texts):
+            value = item if isinstance(item, Text) else Text(item)
+            vector = hash_vector(value.concept or value.text)
+            chunks.append(
+                Chunk(
+                    id=uuid4(),
+                    document_id=document.id,
+                    seq=seq,
+                    page=value.page or seq + 1,
+                    text=value.text,
+                    headings=(),
+                    text_search_config=config,
+                    embedding=vector if value.model else None,
+                    embedding_model=value.model,
+                )
+            )
+        with self.unit_of_work() as uow:
+            uow.documents.add(document)
+            uow.chunks.replace(document.id, chunks)
+            uow.commit()
+        return document
+
+    def scope(self, *names: str) -> RepositoryScope:
+        scope = repository_scope(self.repositories[name].id for name in names)
+        assert scope is not None
+        return scope
+
+    def all(self) -> RepositoryScope:
+        return self.scope(*self.repositories)
+
+
+@pytest.fixture(params=["memory", pytest.param("postgres", marks=pytest.mark.postgres)])
+def corpus(request: pytest.FixtureRequest) -> Corpus:
+    """An empty corpus with an uploader, once per adapter."""
+    uploader = make_user("bob")
+    if request.param == "memory":
+        store = InMemoryStore()
+        corpus = Corpus(
+            store.unit_of_work,
+            InMemorySearchIndex(store, embedding_model=MODEL, ranking=RANKING),
+            uploader.id,
+        )
+    else:
+        engine: Engine = request.getfixturevalue("clean_postgres")
+
+        def factory() -> UnitOfWork:
+            return PostgresUnitOfWork(engine)
+
+        corpus = Corpus(
+            factory,
+            PostgresSearchIndex(engine, embedding_model=MODEL, ranking=RANKING),
+            uploader.id,
+        )
+    add_users(corpus.unit_of_work, uploader)
+    corpus.repository("Legal")
+    corpus.repository("HR")
+    return corpus
+
+
+def _query(text: str, concept: str | None = None) -> SearchQuery:
+    return SearchQuery(text, hash_vector(concept or text))
+
+
+def _ids(corpus: Corpus, query: SearchQuery, scope: RepositoryScope | None = None) -> list[UUID]:
+    page = corpus.index.search(scope or corpus.all(), query, offset=0, limit=100)
+    return [hit.document_id for hit in page.hits]
+
+
+# --- Matching ---------------------------------------------------------------------------------
+
+
+def test_exact_term_is_found(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", FILLER, TERM_TEXT)
+    corpus.document("Legal", FILLER)
+
+    page = corpus.index.search(corpus.all(), _query(TERM), offset=0, limit=10)
+
+    assert [hit.document_id for hit in page.hits] == [d1.id]
+    assert page.total == 1
+
+
+def test_lexical_match_is_found_without_a_query_vector(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", TERM_TEXT)
+
+    assert _ids(corpus, SearchQuery("Lieferung Ersatzteilen")) == [d1.id]
+    assert _ids(corpus, SearchQuery(TERM)) == [d1.id]
+
+
+def test_vector_match_finds_a_chunk_that_shares_no_word_with_the_query(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts supply"))
+    corpus.document("Legal", FILLER)
+
+    query = _query("Which agreement covers replacement components?", "spare parts supply")
+
+    assert _ids(corpus, query) == [d1.id]
+
+
+def test_query_without_lexical_match_and_vector_candidates_returns_no_hits(
+    corpus: Corpus,
+) -> None:
+    corpus.document("Legal", TERM_TEXT, FILLER)
+
+    page = corpus.index.search(corpus.all(), _query("Quantenchromodynamik"), offset=0, limit=10)
+
+    assert page.hits == []
+    assert page.total == 0
+
+
+def test_vector_match_uses_only_chunks_of_the_configured_model(corpus: Corpus) -> None:
+    corpus.document("Legal", Text(TERM_TEXT, concept="spare parts", model="other/model"))
+    corpus.document("Legal", Text(FILLER, concept="spare parts", model=None))
+
+    assert _ids(corpus, _query("replacement components", "spare parts")) == []
+
+
+def test_exact_term_match_ranks_above_vector_only_matches(corpus: Corpus) -> None:
+    concept = "contract number"
+    near = [corpus.document("Legal", Text(FILLER, concept=concept)) for _ in range(5)]
+    d1 = corpus.document("Legal", TERM_TEXT)
+
+    ids = _ids(corpus, _query(TERM, concept))
+
+    assert ids[0] == d1.id
+    assert set(ids[1:]) == {d.id for d in near}
+
+
+def test_document_matching_in_several_sub_queries_ranks_first(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", Text(TERM_TEXT, concept="delivery"))
+    lexical = corpus.document("Legal", "Die Lieferung erfolgt monatlich.")
+    semantic = corpus.document("Legal", Text(FILLER, concept="delivery"))
+
+    ids = _ids(corpus, _query("Lieferung", "delivery"))
+
+    assert ids[0] == d1.id
+    assert set(ids) == {d1.id, lexical.id, semantic.id}
+
+
+# --- Result list (REQ-SRCH-3) ------------------------------------------------------------------
+
+
+def test_a_document_appears_once_with_the_page_of_its_best_chunk(corpus: Corpus) -> None:
+    # AC-7.6: the term on several pages; the best chunk also matches by vector.
+    d1 = corpus.document(
+        "Legal",
+        Text(f"Seite eins: {TERM_TEXT}", page=1),
+        Text(FILLER, page=2),
+        Text(f"Seite drei: {TERM_TEXT}", concept=TERM, page=3),
+        Text(f"Seite vier: {TERM_TEXT}", page=4),
+    )
+
+    page = corpus.index.search(corpus.all(), _query(TERM), offset=0, limit=10)
+
+    assert [hit.document_id for hit in page.hits] == [d1.id]
+    assert page.total == 1
+    assert page.hits[0].page == 3
+
+
+def test_hit_carries_document_repository_page_and_excerpt(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", FILLER, TERM_TEXT, name="Rahmenvertrag.pdf")
+
+    (hit,) = corpus.index.search(corpus.all(), _query(TERM), offset=0, limit=10).hits
+
+    assert hit.document_id == d1.id
+    assert hit.document_name == "Rahmenvertrag.pdf"
+    assert hit.repository_id == corpus.repositories["Legal"].id
+    assert hit.repository_name == "Legal"
+    assert hit.page == 2
+    assert TERM in hit.excerpt
+    assert hit.score > 0
+
+
+def test_hits_are_ordered_by_descending_score_and_paginated(corpus: Corpus) -> None:
+    for number in range(7):
+        corpus.document("Legal", *[TERM_TEXT] * (number % 3 + 1), FILLER)
+
+    first = corpus.index.search(corpus.all(), _query(TERM), offset=0, limit=4)
+    second = corpus.index.search(corpus.all(), _query(TERM), offset=4, limit=4)
+    beyond = corpus.index.search(corpus.all(), _query(TERM), offset=10, limit=4)
+
+    assert first.total == second.total == beyond.total == 7
+    assert len(first.hits) == 4
+    assert len(second.hits) == 3
+    assert beyond.hits == []
+    scores = [hit.score for hit in first.hits + second.hits]
+    assert scores == sorted(scores, reverse=True)
+    ids = [hit.document_id for hit in first.hits + second.hits]
+    assert len(set(ids)) == 7
+
+
+def test_candidates_of_each_sub_query_are_capped(corpus: Corpus) -> None:
+    for _ in range(RANKING.candidates + 5):
+        corpus.document("Legal", TERM_TEXT)
+
+    page = corpus.index.search(corpus.all(), SearchQuery(TERM), offset=0, limit=100)
+
+    # Each of the two lexical sub-queries returns at most ``candidates`` chunks; both find the
+    # same best chunks, so the fused list is capped too (ADR-0009).
+    assert RANKING.candidates <= page.total <= 2 * RANKING.candidates
+
+
+# --- Permission and status filter (ADR-0005) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "query"),
+    [
+        ("lexical", SearchQuery("Lieferung Ersatzteilen")),
+        ("exact", SearchQuery(TERM)),
+        ("vector", _query("replacement components", "spare parts")),
+    ],
+)
+def test_results_never_contain_documents_outside_the_scope(
+    corpus: Corpus, label: str, query: SearchQuery
+) -> None:
+    legal = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"))
+    corpus.document("HR", Text(TERM_TEXT, concept="spare parts"))
+
+    page = corpus.index.search(corpus.scope("Legal"), query, offset=0, limit=10)
+    passages = corpus.index.passages(corpus.scope("Legal"), query, limit=10)
+
+    assert [hit.document_id for hit in page.hits] == [legal.id], label
+    assert page.total == 1, label
+    assert {p.document_id for p in passages} == {legal.id}, label
+
+
+@pytest.mark.parametrize(
+    "status", [ProcessingStatus.PENDING, ProcessingStatus.PROCESSING, ProcessingStatus.FAILED]
+)
+def test_documents_not_indexed_are_not_found(corpus: Corpus, status: ProcessingStatus) -> None:
+    # AC-7.5; chunks of an earlier indexing can remain while a document is reprocessed.
+    corpus.document("Legal", Text(TERM_TEXT, concept=TERM), status=status)
+
+    assert _ids(corpus, _query(TERM)) == []
+    assert corpus.index.passages(corpus.all(), _query(TERM), limit=10) == []
+
+
+def test_inactive_documents_are_not_found(corpus: Corpus) -> None:
+    corpus.document("Legal", Text(TERM_TEXT, concept=TERM), active=False)
+
+    assert _ids(corpus, _query(TERM)) == []
+    assert corpus.index.passages(corpus.all(), _query(TERM), limit=10) == []
+
+
+def test_documents_of_inactive_repositories_are_not_found(corpus: Corpus) -> None:
+    corpus.document("Legal", Text(TERM_TEXT, concept=TERM))
+    with corpus.unit_of_work() as uow:
+        uow.repositories.update(replace(corpus.repositories["Legal"], active=False))
+        uow.commit()
+
+    assert _ids(corpus, _query(TERM)) == []
+
+
+def test_deactivation_takes_effect_with_the_next_search(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", TERM_TEXT)
+    assert _ids(corpus, _query(TERM)) == [d1.id]
+
+    with corpus.unit_of_work() as uow:
+        assert uow.documents.deactivate(d1.id)
+        uow.commit()
+
+    assert _ids(corpus, _query(TERM)) == []
+
+
+# --- Passages (ADR-0009, ADR-0010) ------------------------------------------------------------
+
+
+def test_passages_are_not_collapsed_and_carry_match_signals(corpus: Corpus) -> None:
+    d1 = corpus.document(
+        "Legal",
+        Text(TERM_TEXT, page=1),
+        Text("Ersatzteile werden quartalsweise geliefert.", concept="delivery", page=2),
+        Text(FILLER, page=3),
+        name="Rahmenvertrag.pdf",
+    )
+
+    passages = corpus.index.passages(corpus.all(), _query(TERM, "delivery"), limit=10)
+
+    assert [p.page for p in passages] == [1, 2] or [p.page for p in passages] == [2, 1]
+    by_page = {p.page: p for p in passages}
+    exact, semantic = by_page[1], by_page[2]
+    assert exact.document_id == semantic.document_id == d1.id
+    assert exact.document_name == "Rahmenvertrag.pdf"
+    assert exact.repository_name == "Legal"
+    assert exact.text == TERM_TEXT
+    assert exact.exact_match
+    assert not semantic.exact_match
+    assert semantic.similarity == pytest.approx(1.0, abs=1e-4)
+    assert exact.similarity is not None
+    assert abs(exact.similarity) < 0.2
+    assert passages[0].score >= passages[1].score
+
+
+def test_passages_without_query_vector_have_no_similarity(corpus: Corpus) -> None:
+    corpus.document("Legal", TERM_TEXT, FILLER)
+
+    passages = corpus.index.passages(corpus.all(), SearchQuery(TERM), limit=10)
+
+    assert len(passages) == 1
+    assert passages[0].exact_match
+    assert passages[0].similarity is None
+
+
+def test_passages_respect_the_limit(corpus: Corpus) -> None:
+    corpus.document("Legal", *[f"{TERM_TEXT} Absatz {n}." for n in range(6)])
+
+    assert len(corpus.index.passages(corpus.all(), SearchQuery(TERM), limit=4)) == 4
+
+
+# --- PostgreSQL only: linguistic matching -----------------------------------------------------
+
+
+@pytest.fixture
+def postgres_corpus(corpus: Corpus) -> Corpus:
+    if not isinstance(corpus.index, PostgresSearchIndex):
+        pytest.skip("linguistic matching of the PostgreSQL adapter")
+    return corpus
+
+
+def test_query_terms_match_in_the_language_of_each_document(postgres_corpus: Corpus) -> None:
+    # ADR-0009: no query language detection; each chunk is matched in its own configuration.
+    corpus = postgres_corpus
+    german = corpus.document(
+        "Legal", "Die Verträge wurden verlängert.", config=TextSearchConfig.GERMAN
+    )
+    english = corpus.document(
+        "Legal", "The contracts were extended.", config=TextSearchConfig.ENGLISH
+    )
+
+    assert _ids(corpus, SearchQuery("Vertrag")) == [german.id]
+    assert _ids(corpus, SearchQuery("contract")) == [english.id]
+
+
+def test_identifier_is_found_by_trigram_similarity(postgres_corpus: Corpus) -> None:
+    corpus = postgres_corpus
+    d1 = corpus.document("Legal", "Vertragsnummer RV2024117 vom 3. Januar.")
+
+    assert _ids(corpus, SearchQuery("RV-2024117")) == [d1.id]
+
+
+def test_trigram_match_is_not_an_exact_match(postgres_corpus: Corpus) -> None:
+    corpus = postgres_corpus
+    corpus.document("Legal", "Vertragsnummer RV2024117 vom 3. Januar.")
+
+    (passage,) = corpus.index.passages(corpus.all(), SearchQuery("RV-2024117"), limit=10)
+
+    assert not passage.exact_match

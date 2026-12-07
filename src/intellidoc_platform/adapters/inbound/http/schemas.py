@@ -8,8 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from intellidoc_platform.application.documents import DocumentView
 from intellidoc_platform.application.repositories import RepositoryView
+from intellidoc_platform.application.search import SearchResult
 from intellidoc_platform.domain.documents import ProcessingStatus
 from intellidoc_platform.domain.repositories import REPOSITORY_NAME_MAX_LENGTH, Member, Role
+from intellidoc_platform.domain.search import QUERY_MAX_LENGTH, SearchHit
 from intellidoc_platform.domain.users import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
@@ -189,3 +191,77 @@ class DocumentListResponse(BaseModel):
     total: int = Field(description="Number of active documents in all pages")
     offset: int
     limit: int
+
+
+DEFAULT_SEARCH_PAGE_SIZE = 10
+MAX_SEARCH_PAGE_SIZE = 100
+
+
+class SearchRequest(BaseModel):
+    """A search over all repositories the Principal may search, or the listed ones."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(
+        min_length=1,
+        max_length=QUERY_MAX_LENGTH,
+        description="Free text or an exact term, e.g. a contract number (REQ-SRCH-1)",
+        examples=["2024-117"],
+    )
+    repository_ids: list[UUID] | None = Field(
+        default=None,
+        max_length=1000,
+        description=(
+            "Restrict the search to these repositories; 404 if the Principal has no role in one "
+            "of them. Left out: all repositories the Principal may search."
+        ),
+    )
+    offset: int = Field(default=0, ge=0, description="Number of hits to skip")
+    limit: int = Field(
+        default=DEFAULT_SEARCH_PAGE_SIZE, ge=1, le=MAX_SEARCH_PAGE_SIZE, description="Page size"
+    )
+
+
+class SearchHitResponse(BaseModel):
+    document_id: UUID
+    document_name: str
+    repository_id: UUID
+    repository_name: str
+    page: int = Field(description="Page of the best-matching passage (1-based)")
+    excerpt: str = Field(description="Text around the match in the best-matching passage")
+    score: float = Field(description="Relevance; hits are ordered by it, descending")
+
+    @classmethod
+    def from_hit(cls, hit: SearchHit) -> "SearchHitResponse":
+        return cls(
+            document_id=hit.document_id,
+            document_name=hit.document_name,
+            repository_id=hit.repository_id,
+            repository_name=hit.repository_name,
+            page=hit.page,
+            excerpt=hit.excerpt,
+            score=hit.score,
+        )
+
+
+class SearchResponse(BaseModel):
+    items: list[SearchHitResponse] = Field(description="One hit per document (REQ-SRCH-3)")
+    total: int = Field(description="Number of hits in all pages")
+    offset: int
+    limit: int
+    semantic: bool = Field(
+        description=(
+            "false if the query could not be embedded: the hits then come from keyword and "
+            "exact-term matching only and can miss paraphrases (ADR-0009)"
+        )
+    )
+
+    @classmethod
+    def from_result(cls, result: SearchResult) -> "SearchResponse":
+        return cls(
+            items=[SearchHitResponse.from_hit(hit) for hit in result.hits],
+            total=result.total,
+            offset=result.offset,
+            limit=result.limit,
+            semantic=result.semantic,
+        )

@@ -110,6 +110,10 @@ class PostgresRepositoryCatalog:
         )
         return self._connection.execute(query).scalar_one()
 
+    def accessible_ids(self, user_id: UUID, *, all_active: bool) -> list[UUID]:
+        query = self._visible(user_id, all_active=all_active).with_only_columns(repositories.c.id)
+        return list(self._connection.execute(query).scalars())
+
     @staticmethod
     def _visible(user_id: UUID, *, all_active: bool) -> Select[UUID, str, bool, str]:
         membership = repository_memberships

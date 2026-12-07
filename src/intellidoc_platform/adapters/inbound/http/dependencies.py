@@ -12,6 +12,7 @@ from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.ports import Authenticator, Clock, HealthProbe
 from intellidoc_platform.application.repositories import RepositoryManagement
+from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.domain.errors import AuthenticationFailed
 from intellidoc_platform.domain.users import Principal
@@ -28,6 +29,7 @@ class ApiServices:
     users: UserManagement
     repositories: RepositoryManagement
     documents: DocumentManagement
+    search: DocumentSearch
     # Directory for temporary upload files; None for the system default (ADR-0012).
     upload_temp_dir: str | None = None
 

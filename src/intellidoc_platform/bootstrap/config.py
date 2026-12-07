@@ -11,6 +11,8 @@ from intellidoc_platform.adapters.outbound.queue.rabbitmq import (
 )
 from intellidoc_platform.adapters.outbound.storage.s3 import S3ObjectStore
 from intellidoc_platform.application.documents import DEFAULT_MAX_UPLOAD_BYTES
+from intellidoc_platform.application.search import DEFAULT_EMBEDDING_TIMEOUT_SECONDS
+from intellidoc_platform.domain.search import Ranking
 
 
 class _Settings(BaseSettings):
@@ -39,16 +41,29 @@ class _QueueSettings(_ObjectStoreSettings):
     queue_delivery_limit: int = Field(default=DEFAULT_DELIVERY_LIMIT, ge=1)
 
 
-class ApiSettings(_QueueSettings):
+class _EmbeddingSettings(_Settings):
+    """The embedding service (ADR-0014); the worker embeds passages, the API queries."""
+
+    embedding_url: str = Field(description="e.g. http://embedding:80")
+    embedding_model: str = "BAAI/bge-m3"
+
+
+class ApiSettings(_QueueSettings, _EmbeddingSettings):
     jwt_secret: SecretStr = Field(min_length=MIN_SECRET_BYTES)
     token_lifetime_minutes: int = Field(default=60, ge=1)
     max_upload_bytes: int = Field(default=DEFAULT_MAX_UPLOAD_BYTES, ge=1)
     upload_temp_dir: str | None = None
     outbox_poll_seconds: float = Field(default=1.0, gt=0)
     outbox_retention_days: float = Field(default=7, gt=0)
+    search_embedding_timeout_seconds: float = Field(default=DEFAULT_EMBEDDING_TIMEOUT_SECONDS, gt=0)
+    search_candidates: int = Field(default=Ranking().candidates, ge=1, le=1000)
+    search_min_similarity: float = Field(default=Ranking().min_similarity, ge=-1, le=1)
+
+    def ranking(self) -> Ranking:
+        return Ranking(candidates=self.search_candidates, min_similarity=self.search_min_similarity)
 
 
-class WorkerSettings(_QueueSettings):
+class WorkerSettings(_QueueSettings, _EmbeddingSettings):
     processing_timeout_seconds: int = Field(default=600, ge=1)
     lease_margin_seconds: int = Field(default=60, ge=0)
     recovery_sweep_seconds: float = Field(default=60, gt=0)
@@ -56,8 +71,6 @@ class WorkerSettings(_QueueSettings):
     parser_memory_limit_mb: int = Field(default=4096, ge=64)
     parser_max_documents: int = Field(default=50, ge=1)
     work_dir: str | None = None
-    embedding_url: str = Field(description="e.g. http://embedding:80")
-    embedding_model: str = "BAAI/bge-m3"
     embedding_batch_size: int = Field(default=16, ge=1, le=32)
     chunk_max_tokens: int = Field(default=512, ge=64, le=8192)
     chunk_tokenizer_path: str = "/opt/docling-models/bge-m3-tokenizer"
