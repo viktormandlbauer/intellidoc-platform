@@ -20,9 +20,16 @@ from intellidoc_platform.adapters.inbound.http.routers import (
 API_TITLE = "IntelliDoc Platform API"
 
 
-def create_app(services: ApiServices, *, on_shutdown: Callable[[], None] | None = None) -> FastAPI:
+def create_app(
+    services: ApiServices,
+    *,
+    on_startup: Callable[[], None] | None = None,
+    on_shutdown: Callable[[], None] | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if on_startup is not None:
+            on_startup()
         yield
         if on_shutdown is not None:
             on_shutdown()

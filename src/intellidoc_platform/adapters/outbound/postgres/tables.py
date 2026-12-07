@@ -15,9 +15,10 @@ from sqlalchemy import (
     MetaData,
     Table,
     Text,
+    UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR, UUID
 
 metadata = MetaData(
     naming_convention={
@@ -110,10 +111,59 @@ Index(
     postgresql_where=documents.c.active,
 )
 
+# Documents being processed, for the recovery sweep (ADR-0007).
+Index(
+    "ix_documents_processing_started_at",
+    documents.c.processing_started_at,
+    postgresql_where=documents.c.processing_status == "processing",
+)
+
 outbox_jobs = Table(
     "outbox_jobs",
     metadata,
     Column("document_id", UUID(as_uuid=True), ForeignKey("documents.id"), primary_key=True),
     Column("enqueue_generation", Integer, primary_key=True),
     Column("published_at", DateTime(timezone=True), nullable=True),
+)
+# Unpublished jobs for the relay, published ones for the retention cleanup (ADR-0007).
+Index(
+    "ix_outbox_jobs_unpublished",
+    outbox_jobs.c.enqueue_generation,
+    outbox_jobs.c.document_id,
+    postgresql_where=outbox_jobs.c.published_at.is_(None),
+)
+Index(
+    "ix_outbox_jobs_published_at",
+    outbox_jobs.c.published_at,
+    postgresql_where=outbox_jobs.c.published_at.is_not(None),
+)
+
+TEXT_SEARCH_CONFIGS = ("german", "english", "simple")
+
+# The search index (ADR-0009). The embedding vector and its model identifier are added by a
+# later migration together with the embedding model (C-2); the vector dimension depends on it.
+chunks = Table(
+    "chunks",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("document_id", UUID(as_uuid=True), ForeignKey("documents.id"), nullable=False),
+    Column("seq", Integer, nullable=False),
+    Column("page", Integer, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("headings", ARRAY(Text), nullable=False),
+    Column("text_search_config", Text, nullable=False),
+    Column("tsv", TSVECTOR, nullable=False),
+    Column("tsv_simple", TSVECTOR, nullable=False),
+    # Also the B-tree on document_id of diagrams/erd.md.
+    UniqueConstraint("document_id", "seq"),
+    CheckConstraint("page >= 1", name="page"),
+    CheckConstraint(f"text_search_config IN {TEXT_SEARCH_CONFIGS!r}", name="text_search_config"),
+)
+Index("ix_chunks_tsv", chunks.c.tsv, postgresql_using="gin")
+Index("ix_chunks_tsv_simple", chunks.c.tsv_simple, postgresql_using="gin")
+Index(
+    "ix_chunks_text_trgm",
+    chunks.c.text,
+    postgresql_using="gin",
+    postgresql_ops={"text": "gin_trgm_ops"},
 )

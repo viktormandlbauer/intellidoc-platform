@@ -32,7 +32,11 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
         "repository_memberships",
         "documents",
         "outbox_jobs",
+        "chunks",
     }
+    chunk_columns = {c["name"] for c in inspect(postgres_engine).get_columns("chunks")}
+    # No embedding column until the embedding model is chosen (C-2, ADR-0009).
+    assert "embedding" not in chunk_columns
 
 
 def test_migrations_match_the_table_definitions(postgres_engine: Engine) -> None:

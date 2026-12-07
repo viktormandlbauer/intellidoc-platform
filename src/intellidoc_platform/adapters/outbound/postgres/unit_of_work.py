@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError, SQLAlchemyError
 
 from intellidoc_platform.adapters.outbound.postgres.documents import (
+    PostgresChunkRepository,
     PostgresDocumentRepository,
     PostgresMembershipRepository,
     PostgresOutboxRepository,
@@ -158,6 +159,7 @@ class _Repositories:
         self.memberships = PostgresMembershipRepository(connection)
         self.documents = PostgresDocumentRepository(connection)
         self.outbox = PostgresOutboxRepository(connection)
+        self.chunks = PostgresChunkRepository(connection)
 
 
 class PostgresUnitOfWork:
@@ -186,6 +188,10 @@ class PostgresUnitOfWork:
     @property
     def outbox(self) -> PostgresOutboxRepository:
         return self._active().outbox
+
+    @property
+    def chunks(self) -> PostgresChunkRepository:
+        return self._active().chunks
 
     def _active(self) -> _Repositories:
         if self._repos is None:
@@ -221,6 +227,16 @@ class PostgresUnitOfWork:
                 self._connection.execute(text("SELECT pg_current_xact_id()")).scalar_one()
             )
         return self._transaction_id
+
+    def limit_statements(self, seconds: float) -> None:
+        if self._connection is None:
+            raise RuntimeError("The unit of work is not active.")
+        milliseconds = max(1, int(seconds * 1000))
+        # Local to the transaction; SET does not take bind parameters, set_config does.
+        self._connection.execute(
+            text("SELECT set_config('statement_timeout', :value, true)"),
+            {"value": str(milliseconds)},
+        )
 
     def commit(self) -> None:
         if self._connection is None:

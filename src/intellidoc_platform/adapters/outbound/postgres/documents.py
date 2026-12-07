@@ -1,9 +1,12 @@
 """Repositories, memberships, documents and the outbox in PostgreSQL, via SQLAlchemy Core."""
 
 import logging
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID
 
+from psycopg.errors import QueryCanceled
 from sqlalchemy import (
     Connection,
     Engine,
@@ -11,27 +14,39 @@ from sqlalchemy import (
     Row,
     Select,
     Update,
+    bindparam,
+    cast,
     delete,
     func,
     insert,
     select,
     text,
     true,
+    tuple_,
     update,
 )
+from sqlalchemy.dialects.postgresql import REGCONFIG
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from intellidoc_platform.adapters.outbound.postgres.tables import (
     REPOSITORY_NAME_UNIQUE_INDEX,
+    chunks,
     documents,
     outbox_jobs,
     repositories,
     repository_memberships,
     users,
 )
-from intellidoc_platform.application.ports import TransactionOutcome
-from intellidoc_platform.domain.documents import Document, OutboxJob, ProcessingStatus
+from intellidoc_platform.application.ports import StatementTimedOut, TransactionOutcome
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    Document,
+    OutboxJob,
+    ProcessingJob,
+    ProcessingStatus,
+    TextSearchConfig,
+)
 from intellidoc_platform.domain.errors import RepositoryNameTaken
 from intellidoc_platform.domain.repositories import Member, Repository, RepositoryName, Role
 
@@ -40,6 +55,17 @@ logger = logging.getLogger(__name__)
 
 def _utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC) if value is not None else None
+
+
+@contextmanager
+def _statement_limit() -> Iterator[None]:
+    """Translate a statement cancelled by ``statement_timeout`` into ``StatementTimedOut``."""
+    try:
+        yield
+    except OperationalError as error:
+        if isinstance(error.orig, QueryCanceled):
+            raise StatementTimedOut() from None
+        raise
 
 
 class PostgresRepositoryCatalog:
@@ -189,10 +215,39 @@ class PostgresDocumentRepository:
     def add(self, document: Document) -> None:
         self._connection.execute(insert(documents).values(**_document_values(document)))
 
-    def get(self, document_id: UUID) -> Document | None:
+    def get(self, document_id: UUID, *, for_update: bool = False) -> Document | None:
         query = select(*_DOCUMENT_COLUMNS).where(documents.c.id == document_id)
-        row = self._connection.execute(query).one_or_none()
+        if for_update:
+            query = query.with_for_update()
+        with _statement_limit():
+            row = self._connection.execute(query).one_or_none()
         return _to_document(row) if row else None
+
+    def update_processing(self, document: Document) -> None:
+        values = _document_values(document)
+        statement = (
+            update(documents)
+            .where(documents.c.id == document.id)
+            .values({name: values[name] for name in _PROCESSING_FIELDS})
+        )
+        self._connection.execute(statement)
+
+    def list_lease_expired(self, started_before: datetime, *, limit: int) -> list[UUID]:
+        query = (
+            select(documents.c.id)
+            .select_from(
+                documents.join(repositories, repositories.c.id == documents.c.repository_id)
+            )
+            .where(
+                documents.c.processing_status == ProcessingStatus.PROCESSING.value,
+                documents.c.processing_started_at <= started_before,
+                documents.c.active,
+                repositories.c.active,
+            )
+            .order_by(documents.c.processing_started_at, documents.c.id)
+            .limit(limit)
+        )
+        return list(self._connection.execute(query).scalars())
 
     def list_active(self, repository_id: UUID, *, offset: int, limit: int) -> list[Document]:
         query = (
@@ -220,6 +275,17 @@ class PostgresDocumentRepository:
             .values(active=False)
         )
         return self._connection.execute(statement).rowcount == 1
+
+
+_PROCESSING_FIELDS = (
+    "processing_status",
+    "enqueue_generation",
+    "processing_attempt",
+    "recovery_count",
+    "processing_started_at",
+    "processing_step",
+    "error_message",
+)
 
 
 def _document_values(document: Document) -> dict[str, object]:
@@ -278,17 +344,119 @@ class PostgresOutboxRepository:
         )
 
     def list_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        return self._unpublished(limit=limit, lock=False)
+
+    def claim_unpublished(self, *, limit: int) -> list[OutboxJob]:
+        return self._unpublished(limit=limit, lock=True)
+
+    def _unpublished(self, *, limit: int, lock: bool) -> list[OutboxJob]:
         query = (
             select(outbox_jobs)
             .where(outbox_jobs.c.published_at.is_(None))
             .order_by(outbox_jobs.c.enqueue_generation, outbox_jobs.c.document_id)
             .limit(limit)
         )
+        if lock:
+            query = query.with_for_update(skip_locked=True)
         return [
             OutboxJob(
                 document_id=row.document_id,
                 enqueue_generation=row.enqueue_generation,
                 published_at=_utc(row.published_at),
+            )
+            for row in self._connection.execute(query)
+        ]
+
+    def mark_published(self, job: ProcessingJob, published_at: datetime) -> None:
+        self._connection.execute(
+            update(outbox_jobs)
+            .where(
+                outbox_jobs.c.document_id == job.document_id,
+                outbox_jobs.c.enqueue_generation == job.enqueue_generation,
+            )
+            .values(published_at=published_at)
+        )
+
+    def delete_published_before(self, cutoff: datetime, *, limit: int) -> int:
+        key = tuple_(outbox_jobs.c.document_id, outbox_jobs.c.enqueue_generation)
+        batch = (
+            select(outbox_jobs.c.document_id, outbox_jobs.c.enqueue_generation)
+            .where(outbox_jobs.c.published_at < cutoff)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        result = self._connection.execute(delete(outbox_jobs).where(key.in_(batch)))
+        return result.rowcount
+
+
+class PostgresChunkRepository:
+    """Chunks with their text-search vectors (ADR-0009)."""
+
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def replace(self, document_id: UUID, new_chunks: Sequence[Chunk]) -> None:
+        if any(chunk.document_id != document_id for chunk in new_chunks):
+            raise ValueError("every chunk must belong to the document")
+        with _statement_limit():
+            self._replace(document_id, new_chunks)
+
+    def _replace(self, document_id: UUID, new_chunks: Sequence[Chunk]) -> None:
+        self._connection.execute(delete(chunks).where(chunks.c.document_id == document_id))
+        if not new_chunks:
+            return
+        # Bind parameter names differ from the column names, which SQLAlchemy reserves.
+        config = cast(bindparam("p_config"), REGCONFIG)
+        statement = insert(chunks).values(
+            id=bindparam("p_id"),
+            document_id=bindparam("p_document_id"),
+            seq=bindparam("p_seq"),
+            page=bindparam("p_page"),
+            text=bindparam("p_text"),
+            headings=bindparam("p_headings"),
+            text_search_config=bindparam("p_config"),
+            tsv=func.to_tsvector(config, bindparam("p_text")),
+            tsv_simple=func.to_tsvector(cast("simple", REGCONFIG), bindparam("p_text")),
+        )
+        self._connection.execute(
+            statement,
+            [
+                {
+                    "p_id": chunk.id,
+                    "p_document_id": chunk.document_id,
+                    "p_seq": chunk.seq,
+                    "p_page": chunk.page,
+                    "p_text": chunk.text,
+                    "p_headings": list(chunk.headings),
+                    "p_config": chunk.text_search_config.value,
+                }
+                for chunk in new_chunks
+            ],
+        )
+
+    def list_for_document(self, document_id: UUID) -> list[Chunk]:
+        query = (
+            select(
+                chunks.c.id,
+                chunks.c.document_id,
+                chunks.c.seq,
+                chunks.c.page,
+                chunks.c.text,
+                chunks.c.headings,
+                chunks.c.text_search_config,
+            )
+            .where(chunks.c.document_id == document_id)
+            .order_by(chunks.c.seq)
+        )
+        return [
+            Chunk(
+                id=row.id,
+                document_id=row.document_id,
+                seq=row.seq,
+                page=row.page,
+                text=row.text,
+                headings=tuple(row.headings),
+                text_search_config=TextSearchConfig(row.text_search_config),
             )
             for row in self._connection.execute(query)
         ]

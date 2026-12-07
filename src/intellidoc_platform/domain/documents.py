@@ -1,10 +1,10 @@
-"""Documents, their names and processing status (US-5, US-6, US-9, REQ-DOC-1..8, REQ-ING-2)."""
+"""Documents, their names and processing status (US-5, US-6, US-9, REQ-DOC-1..8, REQ-ING-2..4)."""
 
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
-from enum import StrEnum
+from datetime import datetime, timedelta
+from enum import Enum, StrEnum, auto
 from uuid import UUID
 
 DOCUMENT_NAME_MAX_LENGTH = 255
@@ -13,12 +13,62 @@ _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 class ProcessingStatus(StrEnum):
-    """Processing status of a document (REQ-ING-2); set by the pipeline from phase 4 on."""
+    """Processing status of a document (REQ-ING-2)."""
 
     PENDING = "pending"
     PROCESSING = "processing"
     INDEXED = "indexed"
     FAILED = "failed"
+
+
+ALLOWED_TRANSITIONS: dict[ProcessingStatus, frozenset[ProcessingStatus]] = {
+    # Claim by a worker, or the job cannot be delivered (dead letter).
+    ProcessingStatus.PENDING: frozenset({ProcessingStatus.PROCESSING, ProcessingStatus.FAILED}),
+    # Finished, failed, or reset by the recovery sweep after a worker interruption (NFR-7).
+    ProcessingStatus.PROCESSING: frozenset(
+        {ProcessingStatus.INDEXED, ProcessingStatus.FAILED, ProcessingStatus.PENDING}
+    ),
+    # Retry (REQ-ING-6).
+    ProcessingStatus.FAILED: frozenset({ProcessingStatus.PENDING}),
+    ProcessingStatus.INDEXED: frozenset(),
+}
+"""The transitions of REQ-ING-2; every other status change is rejected."""
+
+
+class InvalidTransition(Exception):
+    """A status change outside REQ-ING-2; a programming error, never shown to a client."""
+
+    def __init__(self, current: ProcessingStatus, target: ProcessingStatus) -> None:
+        super().__init__(f"Processing status cannot change from {current} to {target}.")
+
+
+class ProcessingStep(StrEnum):
+    """The step a document is in or failed in (REQ-ING-3, ADR-0007, ADR-0008)."""
+
+    DELIVER = "deliver"
+    """The job could not be delivered to a worker (dead-lettered before any claim)."""
+    EXTRACT = "extract"
+    CHUNK = "chunk"
+    EMBED = "embed"
+    INDEX = "index"
+
+
+TIMEOUT_MESSAGE = "timeout"
+MEMORY_LIMIT_MESSAGE = "memory limit"
+INTERRUPTED_MESSAGE = "processing interrupted repeatedly"
+UNDELIVERABLE_MESSAGE = "the job could not be delivered to a worker"
+ERROR_MESSAGE_MAX_LENGTH = 1000
+
+
+class Recovery(Enum):
+    """What the recovery sweep did with a document (ADR-0007)."""
+
+    NOT_DUE = auto()
+    """Not in ``processing``, inactive, or its lease has not expired: nothing changed."""
+    REQUEUED = auto()
+    """Set back to ``pending`` with the next enqueue generation."""
+    FAILED = auto()
+    """The maximum number of recoveries was reached: set to ``failed``."""
 
 
 def document_name(client_name: str | None) -> str:
@@ -75,6 +125,116 @@ class Document:
         if self.size_bytes < 0:
             raise ValueError("size_bytes must not be negative")
 
+    # Processing (ADR-0007). Each method changes the document only if its precondition holds and
+    # returns whether it did; the caller holds the document's row lock and stores the result.
+    # Inactive documents are never changed: their status is frozen (REQ-DOC-7).
+
+    def claim(self, enqueue_generation: int, now: datetime) -> bool:
+        """Start processing for a job of ``enqueue_generation``: ``pending → processing``.
+
+        Fails if the document is inactive, not ``pending``, or the job is of an older generation.
+        """
+        if not (
+            self.active
+            and self.processing_status is ProcessingStatus.PENDING
+            and enqueue_generation == self.enqueue_generation
+        ):
+            return False
+        self._move(ProcessingStatus.PROCESSING)
+        self.processing_attempt += 1
+        self.processing_started_at = now
+        self.processing_step = ProcessingStep.EXTRACT
+        self.error_message = None
+        return True
+
+    def holds(self, attempt: int) -> bool:
+        """Whether a worker that claimed ``attempt`` may still write (fencing, ADR-0007)."""
+        return (
+            self.active
+            and self.processing_status is ProcessingStatus.PROCESSING
+            and self.processing_attempt == attempt
+        )
+
+    def record_step(self, attempt: int, step: ProcessingStep) -> bool:
+        if not self.holds(attempt):
+            return False
+        self.processing_step = step
+        return True
+
+    def fail(self, attempt: int, step: ProcessingStep, message: str) -> bool:
+        """``processing → failed`` with the failed step and the error message (REQ-ING-3)."""
+        if not self.holds(attempt):
+            return False
+        self._move(ProcessingStatus.FAILED)
+        self.processing_step = step
+        self.error_message = message[:ERROR_MESSAGE_MAX_LENGTH]
+        return True
+
+    def mark_indexed(self, attempt: int) -> bool:
+        """``processing → indexed``; the caller replaces the chunks in the same transaction."""
+        if not self.holds(attempt):
+            return False
+        self._move(ProcessingStatus.INDEXED)
+        self.error_message = None
+        return True
+
+    def fail_undelivered(self, enqueue_generation: int) -> bool:
+        """``pending → failed`` with step ``deliver`` for a dead-lettered job (ADR-0007).
+
+        Only if the document is still ``pending`` and the job's generation is current.
+        """
+        if not (
+            self.active
+            and self.processing_status is ProcessingStatus.PENDING
+            and enqueue_generation == self.enqueue_generation
+        ):
+            return False
+        self._move(ProcessingStatus.FAILED)
+        self.processing_step = ProcessingStep.DELIVER
+        self.error_message = UNDELIVERABLE_MESSAGE
+        return True
+
+    def lease_expired(self, now: datetime, lease: timedelta) -> bool:
+        """Whether the document is being processed for longer than ``lease`` (NFR-7)."""
+        return (
+            self.active
+            and self.processing_status is ProcessingStatus.PROCESSING
+            and self.processing_started_at is not None
+            and self.processing_started_at + lease <= now
+        )
+
+    def recover(self, now: datetime, lease: timedelta, max_recoveries: int) -> Recovery:
+        """Reset a document whose worker stopped: ``processing → pending`` with the next
+        generation, or ``failed`` once ``max_recoveries`` is reached (ADR-0007).
+
+        On ``REQUEUED`` the caller adds the outbox job of the new generation.
+        """
+        if not self.lease_expired(now, lease):
+            return Recovery.NOT_DUE
+        if self.recovery_count >= max_recoveries:
+            self._move(ProcessingStatus.FAILED)
+            self.error_message = INTERRUPTED_MESSAGE
+            return Recovery.FAILED
+        self._move(ProcessingStatus.PENDING)
+        self.recovery_count += 1
+        self.enqueue_generation += 1
+        self.processing_started_at = None
+        self.processing_step = None
+        return Recovery.REQUEUED
+
+    def _move(self, target: ProcessingStatus) -> None:
+        if target not in ALLOWED_TRANSITIONS[self.processing_status]:
+            raise InvalidTransition(self.processing_status, target)
+        self.processing_status = target
+
+
+@dataclass(frozen=True)
+class ProcessingJob:
+    """The message that asks a worker to process a document (ADR-0007)."""
+
+    document_id: UUID
+    enqueue_generation: int
+
 
 @dataclass(frozen=True)
 class OutboxJob:
@@ -83,3 +243,45 @@ class OutboxJob:
     document_id: UUID
     enqueue_generation: int
     published_at: datetime | None = None
+
+    @property
+    def job(self) -> ProcessingJob:
+        return ProcessingJob(self.document_id, self.enqueue_generation)
+
+
+class TextSearchConfig(StrEnum):
+    """The PostgreSQL text-search configuration of a document's chunks (ADR-0009)."""
+
+    GERMAN = "german"
+    ENGLISH = "english"
+    SIMPLE = "simple"
+    """The language is unknown."""
+
+
+@dataclass(frozen=True)
+class ParsedChunk:
+    """A passage of a document as the parser returns it (ADR-0008).
+
+    ``text`` is the passage preceded by its headings, so words of a heading are found too;
+    ``page`` is the first page the passage is on (1-based).
+    """
+
+    text: str
+    page: int
+    headings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """A stored passage of a document (ERD ``CHUNK``); ``seq`` orders a document's chunks.
+
+    The embedding is added with the embedding model (C-2); until then chunks have none.
+    """
+
+    id: UUID
+    document_id: UUID
+    seq: int
+    page: int
+    text: str
+    headings: tuple[str, ...]
+    text_search_config: TextSearchConfig
