@@ -1,6 +1,6 @@
 # AI Usage in Requirements Engineering and Architecture
 
-This document records where AI was used in phase 1 (requirements), phase 2 (architecture and project skeleton) and phase 3 (repositories, roles and documents), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
+This document records where AI was used in phase 1 (requirements), phase 2 (architecture and project skeleton), phase 3 (repositories, roles and documents) and phase 4 (processing pipeline), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
 
 **Tool:** Claude (Anthropic), chat interface, November 2026.
 
@@ -21,6 +21,7 @@ This document records where AI was used in phase 1 (requirements), phase 2 (arch
 | 9 | Review of the architecture documentation and sequence diagrams, and resulting fixes | `architecture.md`, ADRs, diagrams, README | List of correctness issues and inconsistencies; fixes to ADR-0001, -0008, -0009, -0010, -0012, the ERD and sequence diagrams | *To be completed*; see 9.5 |
 | 10 | Phase 2 project skeleton: Compose, migrations, bootstrap, login and user management | `CONTRIBUTING.md`, `mvp.md` §7, ADR-0002, ADR-0004, ERD, US-1, US-2 | Python package, tests, Compose stack, CI workflow, doc updates | *To be completed*; see 10.5 |
 | 11 | Phase 3: repositories, roles, upload, list, download, deactivate | Phase 2 code, `mvp.md` §7, ADR-0005, ADR-0011, ADR-0012, ERD, sequence diagrams §3, §9, §10, US-3 to US-6, US-9 | Access policy, use cases, PostgreSQL and RustFS adapters, migration, tests, Compose and CI changes | *To be completed*; see 11.5 |
+| 12 | Phase 4a: processing pipeline without embeddings | Phase 3 code, `mvp.md` §7, ADR-0007, ADR-0008, ADR-0009, ERD, sequence diagrams §4 to §6, REQ-ING-1 to REQ-ING-4 | Outbox relay, RabbitMQ, worker, Docling child process, chunk table, tests, Compose, image and CI changes | *To be completed*; see 12.5 |
 
 ## 1. Review of the first draft
 
@@ -445,7 +446,65 @@ The prompt went on to fix the scope: US-3, US-4 with REQ-REP-1..3 and REQ-ACL-1.
 - Is the access policy in `domain/access.py` readable as the single place of every permission decision?
 - Is the simulation of commit failures in the in-memory store understandable, or should those tests use PostgreSQL only?
 
-## 12. Lessons learned [Team]
+## 12. Phase 4a: processing pipeline without embeddings
+
+**Tool:** Claude Code (Anthropic), desktop app, December 2026, working directly in the repository; started as a side session of a review session, on a branch from the phase 3 branch (pull request 23 was not yet merged).
+
+### 12.1 Prompt
+
+```text
+Implement the part of phase 4 (docs/mvp.md §7) that does not depend on the embedding model:
+the outbox relay with RabbitMQ (ADR-0007), the processing worker, Docling in a child process
+(ADR-0008), the chunk table and the indexer transaction (ADR-0009) without the embedding column
+and the HNSW index, an Embedder port with a clearly marked no-op adapter, the confirmation
+tests of ADR-0007 and ADR-0008, AC-5.4 and a scanned-PDF OCR check, and open a PR into develop.
+```
+
+The prompt went on to fix the details: SKIP LOCKED claim and publisher confirms, a quorum queue `document.process` with a delivery limit and a dead-letter queue, cleanup of published outbox rows, a `JobPublisher` port with in-memory and RabbitMQ adapters and a contract suite; prefetch 1, the conditional claim on the enqueue generation, fencing on the processing attempt, one deadline per document, the recovery sweep with a limit and the dead-letter consumer; inactive documents are never processed; sequence diagrams §4 to §6 and REQ-ING-2; ask before deciding anything hard to reverse that the docs leave open.
+Two decisions were asked and made by the team: branch from the phase 3 branch and rebase later, and Tesseract as the OCR engine (recorded in ADR-0008).
+
+### 12.2 Result (summary)
+
+- **Domain:** the allowed status transitions of REQ-ING-2 as a table that every change goes through; processing steps `deliver`, `extract`, `chunk`, `embed`, `index`; claim, fencing, step recording, failure, `indexed`, lease expiry and recovery as methods of `Document`; chunks with sequence number, page, headings and text-search configuration.
+- **Application:** `OutboxRelay` (claim, publish with confirm, mark published, cleanup after the retention period), `DocumentProcessor` (claim, download the original, parse until the deadline, detect the language, embed, index in one transaction; checks for an inactive document or repository at every step boundary) and `RecoverySweep`; new ports `JobPublisher`, `DocumentParser`, `LanguageDetector`, `Embedder`, `ChunkRepository` and `UnitOfWork.limit_statements` for the remaining time in step `index`.
+- **Adapters:** RabbitMQ topology, publisher and consumer with pika (quorum queue with `x-delivery-limit`, dead-letter exchange with at-least-once dead-lettering); `ChildProcessParser` (spawn, kill of the whole process tree on timeout or memory limit, a new child after a crash and after a configurable number of documents, a progress message for step `chunk`); `DoclingConverter` (text layer and Tesseract OCR in German and English, table structure, `HierarchicalChunker`, headings prepended to the chunk text, headings without body text as chunks of their own, page = lowest page of the passage); lingua language detection; PostgreSQL chunk repository with `tsvector` in the detected configuration and in `simple`; a `NoOpEmbedder` marked as temporary.
+- **Migration** `0003`: table `chunks` without the embedding columns, `pg_trgm`, GIN indexes on both `tsvector` columns and the trigram index, partial indexes for the outbox relay, the cleanup and the recovery sweep.
+- **Compose and image:** RabbitMQ 4.3.8 with a volume and health check, the `worker` service, `rabbitmq-test` in the `test` profile; the image installs Tesseract with German and English and contains the Docling models, downloaded when it is built, so processing needs no internet access; PyTorch comes as CPU-only wheels.
+- **Tests:** unit tests for the transitions and the processor (AC-5.4, duplicate delivery, deactivation of the document or repository during each step, stale generation, dead letter, fencing of a stale worker, failures in each step with step and message, one deadline across steps, repeated crashes up to the limit, API killed before publish, publish failure, retention cleanup); contract suites for the new repository methods (in memory and PostgreSQL, including the skip-locked claim and the statement timeout), `JobPublisher` (in memory and RabbitMQ, including dead-lettering after the delivery limit) and `DocumentParser` with stub converters (timeout in `extract` and in `chunk`, memory limit, crash, error, restart, the next document after a kill); integration tests against the compose stack for AC-5.4, OCR of a generated scanned PDF, the API killed before publish and the worker killed during processing (NFR-7).
+- **Docs:** ADR-0008 (OCR engine), the ERD (chunk columns, the temporary gap), sequence diagrams §4 and §5, `CONTRIBUTING.md`, `.env.example`.
+- **Checks:** ruff, mypy, import-linter, unit, contract (PostgreSQL, RustFS, RabbitMQ) and integration tests passed locally on Windows with Docker Desktop; uploads of a born-digital and a scanned PDF through the API of the running stack reached `indexed` with chunks, page numbers and the `german` configuration; Swagger UI was opened, but its file picker could not be driven by the agent.
+
+### 12.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| OCR engine | Tesseract through Docling's command-line option, German and English (decided by the team, recorded in ADR-0008) | NFR-2 is not measured yet; OCR quality on our real scans is unknown |
+| PyTorch | CPU-only wheels from the PyTorch index | The image has no GPU support; a GPU deployment needs a different index |
+| Docling models | Downloaded when the image is built (layout and table structure), `HF_HUB_OFFLINE=1` | The image is about 3 GB; building needs internet access |
+| Chunker | `HierarchicalChunker` until the embedding model is chosen (C-2); headings prepended to the chunk text; a heading without body text below it becomes a chunk of its own, because a short scan's lines were read as headings and lost | Chunk size is not bounded by tokens yet; the `HybridChunker` needs the model's tokenizer |
+| Libraries | lingua for language detection, pika for AMQP, psutil for memory monitoring | pika's `BlockingConnection` is deprecated in its latest release; the deprecation warning is filtered in the tests |
+| Language detection | German and English by confidence ≥ 0.6 on the first 20,000 characters, everything else `simple`; one configuration per document | Mixed-language documents get one configuration |
+| Delivery limit | 5 deliveries; only returns after a consumer failure count (RabbitMQ 4.3 does not count a requeue by the consumer) | A handler error, e.g. an unreachable database, is retried after a pause and does not count toward the limit |
+| Outbox | Poll every second, cleanup every minute, retention 7 days | Load on PostgreSQL versus delay of a new job |
+| Parser limits | 4,096 MB resident memory per child, a new child after 50 documents, timeout 10 minutes, lease margin 1 minute, at most 3 recoveries | Values are guesses; check against NFR-2 and the reference environment |
+| Original download | The worker reads the original from RustFS into a temporary file and passes the path to the child | The child needs no S3 credentials; sequence diagram §5 was changed accordingly |
+| No-op embedder | Step `embed` runs, records the step and stores no vectors | Documents indexed before C-2 must be reprocessed when embeddings are added |
+| Documents without text | A PDF in which neither the text layer nor OCR finds any text becomes `indexed` with no chunks | It cannot be found; `failed` with step `chunk` would make it visible to US-10 |
+
+### 12.4 Not done in this phase
+
+- The embedding model (C-2), the `embedding` and `embedding_model` columns, the HNSW index and the embedding service; the `HybridChunker` with the model's tokenizer.
+- The NFR-2 timed run with the deployment configuration.
+- Retry of a failed document and reprocessing (REQ-ING-5, REQ-ING-6) and the search part of AC-5.5, which need the endpoints of later phases.
+- Moving from pika's deprecated `BlockingConnection` to its replacement.
+
+### 12.5 [Team assessment]
+
+- Is the processing flow in `application/processing.py` readable against sequence diagrams §5 and §6?
+- Do we accept the choices in 12.3, especially the image size and the parser limits?
+- Is the temporary no-op embedder clearly enough marked, and is reprocessing after C-2 acceptable?
+
+## 13. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

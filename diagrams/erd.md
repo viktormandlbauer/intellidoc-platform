@@ -71,13 +71,15 @@ erDiagram
     CHUNK {
         id id PK
         id document_id FK
-        integer page
-        text text
+        integer seq "Order within the document, unique per document"
+        integer page "Lowest page of the passage"
+        text text "Passage, headings prepended"
+        string[] headings "Section headings above the passage"
         string text_search_config "german, english or simple"
         tsvector tsv "Built with text_search_config"
         tsvector tsv_simple "Built with simple, keeps identifiers"
-        vector embedding "vector(n), n fixed by C-2"
-        string embedding_model
+        vector embedding "vector(n), n fixed by C-2; added with C-2"
+        string embedding_model "Added with C-2"
     }
 
     SYSTEM_SETTING {
@@ -99,6 +101,7 @@ erDiagram
 - After the original is stored, the upload commits the document and its first outbox job together. When a transaction's commit outcome is unknown, retain the original until the database state can be verified.
 - The enqueue generation is defined in [ADR-0007](../docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md). Upload sets it to 1; each retry or recovery advances it and inserts a new outbox row in the same transaction. Jobs carry document ID and generation; claim and dead-letter updates check the message's generation against the document's current generation. Published outbox rows are deleted after a retention period; unpublished rows are kept until they are published. The separate `processing_attempt` guards writes from workers after a claim.
 - A chunk belongs to one document and carries the page of its passage. The worker replaces all chunks of a document and sets it `indexed` in one transaction that locks the document row and checks that it is active and the attempt is current, so reprocessing never duplicates chunks.
-- Indexes on `CHUNK`: GIN on `tsv` and on `tsv_simple`, GIN `pg_trgm` on `text`, HNSW (cosine) on `embedding`, and B-tree on `document_id`. Every search sub-query joins `CHUNK → DOCUMENT → REPOSITORY` and filters on the repository scope, active document, status `indexed`, and active repository. The vector sub-query uses only chunks whose `embedding_model` is the configured model.
+- Indexes on `CHUNK`: GIN on `tsv` and on `tsv_simple`, GIN `pg_trgm` on `text`, HNSW (cosine) on `embedding`, and a unique B-tree on `document_id, seq`. Every search sub-query joins `CHUNK → DOCUMENT → REPOSITORY` and filters on the repository scope, active document, status `indexed`, and active repository. The vector sub-query uses only chunks whose `embedding_model` is the configured model.
+- Until the embedding model is chosen (C-2), the `chunks` table has no `embedding` and `embedding_model` columns and no HNSW index; the worker runs step `embed` against a no-op adapter. The migration that adds them comes with C-2, and documents indexed before it must be reprocessed.
 
 See the [requirements](../docs/requirements.md), [authentication ADR](../docs/adr/0004-authenticate-with-signed-jwt-and-per-request-user-check.md), and [upload ADR](../docs/adr/0012-validate-uploads-before-storing-original-and-metadata.md).
