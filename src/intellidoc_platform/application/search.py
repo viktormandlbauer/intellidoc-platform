@@ -3,11 +3,14 @@
 The scope comes only from the access policy, computed from the repositories read in the same
 request without a cache. The query is embedded with a short timeout; without a vector the index
 runs only its lexical and exact-term sub-queries and the result is marked ``semantic = False``.
+
+A search can also carry a boolean filter of terms (AND, OR, NOT, nested): it selects the
+documents, and the free-text query, which is then optional, ranks them.
 """
 
 import logging
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from intellidoc_platform.application.ports import (
@@ -17,8 +20,16 @@ from intellidoc_platform.application.ports import (
     UnitOfWorkFactory,
 )
 from intellidoc_platform.domain.access import RepositoryScope, repository_scope
-from intellidoc_platform.domain.errors import DomainError, ServiceUnavailable
-from intellidoc_platform.domain.search import Passage, SearchHit, SearchQuery, search_text
+from intellidoc_platform.domain.errors import DomainError, InvalidValue, ServiceUnavailable
+from intellidoc_platform.domain.search import (
+    Filter,
+    Passage,
+    SearchHit,
+    SearchQuery,
+    positive_terms,
+    search_filter,
+    search_text,
+)
 from intellidoc_platform.domain.users import Principal
 
 logger = logging.getLogger(__name__)
@@ -42,7 +53,8 @@ class SearchResult:
     offset: int
     limit: int
     semantic: bool
-    """Whether the vector sub-query ran; ``False`` if the query could not be embedded."""
+    """Whether the vector sub-query ran; ``False`` if the query could not be embedded or there
+    is no query text (a search by filter only)."""
 
 
 @dataclass(frozen=True)
@@ -68,22 +80,36 @@ class DocumentSearch:
     def search(
         self,
         principal: Principal,
-        query: str,
+        query: str | None,
         repository_ids: Collection[UUID] | None = None,
         *,
         offset: int,
         limit: int,
+        filter_by: Filter | None = None,
     ) -> SearchResult:
         """Hits of all repositories the Principal may search, or of the requested ones.
 
         REQ-SRCH-1..4, REQ-ACL-5, REQ-ACL-6. A requested repository without a role gives
         ``NotFound``; an empty scope gives an empty result without querying the index.
+        ``filter_by`` restricts the hits to the documents for which it holds; without ``query``
+        it needs at least one term that is not negated, to look the documents up by.
         """
-        text = search_text(query)
+        text = None if query is None else search_text(query)
+        checked = None if filter_by is None else search_filter(filter_by)
+        if text is None and (checked is None or not positive_terms(checked)):
+            raise InvalidValue(
+                "A search needs a query or a filter with at least one term that is not negated."
+            )
         scope = self._scope(principal, repository_ids)
         if scope is None:
-            return SearchResult(hits=[], total=0, offset=offset, limit=limit, semantic=True)
-        search_query = self._embed(text)
+            return SearchResult(
+                hits=[], total=0, offset=offset, limit=limit, semantic=text is not None
+            )
+        search_query = (
+            SearchQuery(None, search_filter=checked)
+            if text is None
+            else replace(self._embed(text), search_filter=checked)
+        )
         page = self._index.search(scope, search_query, offset=offset, limit=limit)
         return SearchResult(
             hits=page.hits,

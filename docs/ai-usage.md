@@ -805,7 +805,26 @@ The team chose Caddy; the AI wrote the ADR and compared it with nginx and Traefi
 - Where do the certificates come from on the reference server?
 - Do we mark ADR-0013 and ADR-0016 as accepted now, or with the other ADRs?
 
-## 19. Lessons learned [Team]
+## 19. Boolean filter for search (REQ-SRCH-6)
+
+Requested in the session as "a construction kit": stack AND and OR to narrow a search. Generated with Claude Code (Opus 5.5).
+
+- **Domain:** `Term`, `AllOf`, `AnyOf` and `Not` in `domain/search.py`, with `search_filter` (limits: 6 levels, 20 terms of 1–200 characters, no empty groups) and `positive_terms` (terms under an even number of NOTs). `SearchQuery` carries the filter; its text is optional if the filter has a positive term.
+- **PostgreSQL adapter:** a `matched` CTE with the permitted documents the filter selects, one `EXISTS` per term (`phraseto_tsquery` in the chunk's language or in `simple`); every sub-query is restricted to it, and a new `flt` sub-query adds the best chunk of each selected document by its number of positive terms, weighted with `filter_weight` (1.0) in the RRF. Terms are bound parameters only. No migration: the existing GIN indexes on `tsv` and `tsv_simple` are used.
+- **API:** `POST /api/v1/search` takes an optional `filter` of nested blocks `{"type": "term" | "and" | "or" | "not", …}`; `query` became optional when a filter is given. A search by filter only reports `semantic: false`.
+- **Tests:** contract tests on both adapters (AND across pages, OR ranking, NOT, nesting, double negation, filter with query, every sub-query restricted, scope and status, terms that look like SQL), a PostgreSQL-only stemming test, domain tests for the limits, and API tests for AC-7.7, every role (AC-8.4) and invalid filters.
+- **Checks:** ruff, mypy, import-linter and all unit and contract tests with PostgreSQL passed locally; the integration tests against the stack were not run.
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Filter semantics | The filter selects documents and the query only ranks them; a document selected by the filter is a hit even if it does not match the query | The alternative, "query AND filter", returns fewer hits; it is a product decision |
+| Evaluation level | Per document, so AND holds for terms on different pages | Per passage would be stricter and closer to the excerpt shown |
+| Term matching | Phrase in the chunk's language (stemmed) or word for word in `simple`; no trigram or semantic matching for filter terms | Typos and paraphrases do not satisfy a filter term |
+| Filter-only ranking | Number of positive terms in the best passage, then document ID; at most `candidates` (100) documents | No relevance beyond term counts; more than 100 selected documents are cut off like the other sub-queries |
+| Priority and limits | REQ-SRCH-6 as [S]; 6 levels, 20 terms | Not in the MVP scope of mvp.md; limits chosen to keep the statement small, not measured |
+| NOT-only filters | Accepted together with a query; rejected (422) without one | A filter of only negated terms has nothing to look documents up by |
+
+## 20. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?
