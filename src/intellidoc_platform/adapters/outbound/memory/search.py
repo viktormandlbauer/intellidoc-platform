@@ -24,22 +24,39 @@ from uuid import UUID
 
 from intellidoc_platform.adapters.outbound.memory.metadata import InMemoryStore
 from intellidoc_platform.domain.access import RepositoryScope
-from intellidoc_platform.domain.documents import Chunk, Document, Embedding, ProcessingStatus
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    ChunkKind,
+    Document,
+    Embedding,
+    ProcessingStatus,
+)
 from intellidoc_platform.domain.errors import ServiceUnavailable
+from intellidoc_platform.domain.extraction import Extraction, FieldValue, Template
+from intellidoc_platform.domain.fields import FieldType, Value
 from intellidoc_platform.domain.maps import EmbeddedPassage, EmbeddedPassages, MapPassage
 from intellidoc_platform.domain.repositories import Repository
 from intellidoc_platform.domain.search import (
+    FIELD_FACET_VALUES,
     NO_FILTER,
+    NO_OPTIONS,
     AllOf,
     AnyOf,
     Facets,
     FacetValue,
+    FieldCondition,
+    FieldFacet,
+    FieldFacetValue,
+    FieldOperator,
+    FieldRef,
     Filter,
+    HitField,
     HitPage,
     MatchKind,
     Not,
     Passage,
     Ranking,
+    ResultOptions,
     SearchFilter,
     SearchHit,
     SearchQuery,
@@ -74,6 +91,7 @@ class InMemorySearchIndex:
         self.available = True
         self.calls = 0
         self.last_filters: SearchFilter | None = None
+        self.browse_limit = 1000
 
     def search(
         self,
@@ -81,6 +99,7 @@ class InMemorySearchIndex:
         query: SearchQuery,
         *,
         filters: SearchFilter = NO_FILTER,
+        options: ResultOptions = NO_OPTIONS,
         offset: int,
         limit: int,
     ) -> HitPage:
@@ -95,6 +114,13 @@ class InMemorySearchIndex:
         ordered = sorted(best.values(), key=lambda f: (-f.score, str(f.document.id)))
         with self._store.commit_lock:
             usernames = {i: u.username.value for i, u in self._store.users.items()}
+            stored_values = dict(self._store.field_values)
+            extractions = dict(self._store.extractions)
+            templates = dict(self._store.templates)
+        if options.order is not None:
+            ordered = _ordered(
+                ordered, options.order.field, stored_values, options.order.descending
+            )
         hits = [
             SearchHit(
                 document_id=f.document.id,
@@ -107,6 +133,8 @@ class InMemorySearchIndex:
                 uploader_id=f.document.uploader_id,
                 uploader_username=usernames[f.document.uploader_id],
                 uploaded_at=f.document.uploaded_at,
+                template_name=_template_name(f.document.id, extractions, templates),
+                fields=_hit_fields(f.document.id, extractions, templates, stored_values),
             )
             for f in ordered[offset : offset + limit]
         ]
@@ -115,6 +143,10 @@ class InMemorySearchIndex:
             uploaders=_facet(
                 (f.document.uploader_id, usernames[f.document.uploader_id]) for f in ordered
             ),
+            fields=[
+                _field_facet(ref, [f.document.id for f in ordered], stored_values)
+                for ref in options.facet_fields
+            ],
         )
         return HitPage(hits=hits, total=len(ordered), facets=facets)
 
@@ -127,7 +159,8 @@ class InMemorySearchIndex:
         limit: int,
     ) -> list[Passage]:
         ordered = sorted(
-            self._fuse(scope, query, filters), key=lambda f: (-f.score, str(f.chunk.id))
+            (f for f in self._fuse(scope, query, filters) if f.chunk.kind is ChunkKind.TEXT),
+            key=lambda f: (-f.score, str(f.chunk.id)),
         )
         return [
             Passage(
@@ -152,7 +185,9 @@ class InMemorySearchIndex:
         embedded = [
             (chunk, document, repository)
             for chunk, document, repository in self._candidates(scope, NO_FILTER)
-            if chunk.embedding is not None and chunk.embedding_model == self._embedding_model
+            if chunk.embedding is not None
+            and chunk.embedding_model == self._embedding_model
+            and chunk.kind is ChunkKind.TEXT
         ]
         embedded.sort(
             key=lambda item: (-item[1].uploaded_at.timestamp(), str(item[1].id), item[0].seq)
@@ -215,6 +250,21 @@ class InMemorySearchIndex:
 
         add(filter_ranked, ranking.filter_weight)
 
+        if query.browse:
+            first: dict[UUID, tuple[Chunk, Document]] = {}
+            for chunk, document, _ in candidates:
+                if chunk.kind is not ChunkKind.TEXT:
+                    continue
+                current = first.get(document.id)
+                if current is None or chunk.seq < current[0].seq:
+                    first[document.id] = (chunk, document)
+            newest = sorted(
+                first.values(),
+                key=lambda item: (-item[1].uploaded_at.timestamp(), str(item[1].id)),
+            )[: self.browse_limit]
+            for rank, (chunk, _) in enumerate(newest, start=1):
+                scores[chunk.id] += 1.0 / (ranking.rrf_k + rank)
+
         similarities: dict[UUID, float] = {}
         minimum = filters.min_similarity_above(ranking.min_similarity)
         if query.vector is not None:
@@ -249,6 +299,7 @@ class InMemorySearchIndex:
             documents = dict(self._store.documents)
             repositories = dict(self._store.repositories)
             chunks = dict(self._store.chunks)
+            stored_values = dict(self._store.field_values)
         for document_id, document_chunks in chunks.items():
             document = documents.get(document_id)
             if document is None or not document.active:
@@ -261,6 +312,10 @@ class InMemorySearchIndex:
             if repository.id not in scope.repository_ids:
                 continue
             if not _satisfies(document, filters):
+                continue
+            if not all(
+                _holds(condition, stored_values.get(document_id)) for condition in filters.fields
+            ):
                 continue
             for chunk in document_chunks:
                 yield chunk, document, repository
@@ -343,3 +398,94 @@ def _apply_filter(
 def _contains(words: list[str], phrase: list[str]) -> bool:
     size = len(phrase)
     return any(words[i : i + size] == phrase for i in range(len(words) - size + 1))
+
+
+_StoredValues = dict[UUID, tuple[UUID, list[FieldValue]]]
+
+
+def _value(ref: FieldRef, row: tuple[UUID, list[FieldValue]] | None) -> Value | None:
+    if row is None or row[0] != ref.template_id:
+        return None
+    return next((v.value for v in row[1] if v.key == ref.key), None)
+
+
+def _holds(condition: FieldCondition, row: tuple[UUID, list[FieldValue]] | None) -> bool:
+    value = _value(condition.field, row)
+    if value is None:
+        return False
+    textual = condition.field.type in (FieldType.TEXT, FieldType.CHOICE)
+    wanted = condition.values
+    match condition.operator:
+        case FieldOperator.HAS_VALUE:
+            return True
+        case FieldOperator.EQUALS if textual:
+            return str(value).casefold() == str(wanted[0]).casefold()
+        case FieldOperator.EQUALS:
+            return value == wanted[0]
+        case FieldOperator.CONTAINS:
+            return str(wanted[0]).casefold() in str(value).casefold()
+        case FieldOperator.AT_LEAST:
+            return value >= wanted[0]  # type: ignore[operator]  # same type by construction
+        case FieldOperator.BELOW:
+            return value < wanted[0]  # type: ignore[operator]  # same type by construction
+        case FieldOperator.ANY_OF:
+            return str(value).casefold() in {str(w).casefold() for w in wanted}
+
+
+def _ordered(
+    fused: list[_Fused], ref: FieldRef, stored: _StoredValues, descending: bool
+) -> list[_Fused]:
+    """Documents with a value by it (text case-insensitively), then those without; ties keep
+    the relevance order."""
+
+    def key(value: Value) -> object:
+        return value.casefold() if isinstance(value, str) else value
+
+    with_value = [(f, _value(ref, stored.get(f.document.id))) for f in fused]
+    present = [(f, v) for f, v in with_value if v is not None]
+    absent = [f for f, v in with_value if v is None]
+    present.sort(key=lambda item: key(item[1]), reverse=descending)  # type: ignore[arg-type,return-value]
+    return [f for f, _ in present] + absent
+
+
+def _field_facet(ref: FieldRef, document_ids: list[UUID], stored: _StoredValues) -> FieldFacet:
+    counts: Counter[str] = Counter()
+    missing = 0
+    for document_id in document_ids:
+        value = _value(ref, stored.get(document_id))
+        if value is None:
+            missing += 1
+        else:
+            counts[str(value)] += 1
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:FIELD_FACET_VALUES]
+    return FieldFacet(
+        field=ref, values=[FieldFacetValue(v, n) for v, n in ordered], missing=missing
+    )
+
+
+def _template_name(
+    document_id: UUID, extractions: dict[UUID, Extraction], templates: dict[UUID, Template]
+) -> str | None:
+    extraction = extractions.get(document_id)
+    if extraction is None:
+        return None
+    return templates[extraction.template_id].name
+
+
+def _hit_fields(
+    document_id: UUID,
+    extractions: dict[UUID, Extraction],
+    templates: dict[UUID, Template],
+    stored: _StoredValues,
+) -> tuple[HitField, ...]:
+    extraction = extractions.get(document_id)
+    row = stored.get(document_id)
+    if extraction is None or row is None:
+        return ()
+    template = templates[extraction.template_id]
+    values = {v.key: v for v in row[1]}
+    return tuple(
+        HitField(f.key, f.label, f.type, values[f.key].value)
+        for f in template.fields
+        if f.key in values
+    )

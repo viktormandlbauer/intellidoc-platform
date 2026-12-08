@@ -113,7 +113,12 @@ def test_member_reads_repository(api: Api) -> None:
     response = api.client.get(f"/repositories/{r1.id}", headers=api.headers("carol"))
 
     assert response.status_code == 200
-    assert response.json() == {"id": str(r1.id), "name": "Legal", "role": "reader"}
+    assert response.json() == {
+        "id": str(r1.id),
+        "name": "Legal",
+        "role": "reader",
+        "default_template_id": None,
+    }
 
 
 def test_repo_admin_renames_repository(api: Api) -> None:

@@ -12,10 +12,12 @@ from intellidoc_platform.application.answers import QuestionAnswering
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.contexts import ContextManagement
 from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.extraction import DocumentFields
 from intellidoc_platform.application.maps import PassageMapping
 from intellidoc_platform.application.ports import Authenticator, Clock, HealthProbe
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
+from intellidoc_platform.application.templates import TemplateManagement
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.domain.errors import AuthenticationFailed
 from intellidoc_platform.domain.users import Principal
@@ -36,6 +38,8 @@ class ApiServices:
     answers: QuestionAnswering
     contexts: ContextManagement
     maps: PassageMapping
+    templates: TemplateManagement
+    fields: DocumentFields
     # Directory for temporary upload files; None for the system default (ADR-0012).
     upload_temp_dir: str | None = None
 

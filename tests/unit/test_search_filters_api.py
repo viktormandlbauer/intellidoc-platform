@@ -236,6 +236,7 @@ def test_facets_count_the_filtered_hits_per_repository_and_uploader(api: Api) ->
             {"id": str(api.users["alice"].id), "name": "alice", "count": 1},
             {"id": str(api.users["bob"].id), "name": "bob", "count": 1},
         ],
+        "fields": [],
     }
 
     filtered = _search(api, "admin", uploader_ids=[str(api.users["dave"].id)]).json()

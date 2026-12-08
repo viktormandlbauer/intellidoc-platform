@@ -23,6 +23,7 @@ from intellidoc_platform.application.ports import (
     UnitOfWorkFactory,
 )
 from intellidoc_platform.application.repositories import require_role
+from intellidoc_platform.application.templates import require_available
 from intellidoc_platform.domain.access import (
     document_not_found,
     ensure_can_deactivate_document,
@@ -39,6 +40,7 @@ from intellidoc_platform.domain.errors import (
     ServiceUnavailable,
     UnsupportedDocument,
 )
+from intellidoc_platform.domain.extraction import DEFAULT_TEMPLATE, Extraction, TemplateChoice
 from intellidoc_platform.domain.repositories import Role
 from intellidoc_platform.domain.users import Principal
 
@@ -116,9 +118,14 @@ class DocumentManagement:
             require_role(uow, principal, repository_id, Role.CONTRIBUTOR)
 
     def upload(
-        self, principal: Principal, repository_id: UUID, received: ReceivedFile
+        self,
+        principal: Principal,
+        repository_id: UUID,
+        received: ReceivedFile,
+        template: TemplateChoice = DEFAULT_TEMPLATE,
     ) -> DocumentView:
-        """Store a received upload as a new ``pending`` document (REQ-DOC-1..3, REQ-DOC-8)."""
+        """Store a received upload as a new ``pending`` document (REQ-DOC-1..3, REQ-DOC-8),
+        with the chosen template, none, or the repository's default (REQ-EXT-5)."""
         if received.size_bytes > self.max_upload_bytes:
             raise DocumentTooLarge(self.max_upload_bytes)
         problem = self._validator.find_problem(received.path)
@@ -137,7 +144,7 @@ class DocumentManagement:
         key = original_key(document.id)
         self._objects.put(key, received.path, content_type=PDF_CONTENT_TYPE)
         try:
-            self._insert(principal, document)
+            self._insert(principal, document, template)
         except CommitOutcomeUnknown as unknown:
             self._resolve_unknown_commit(unknown.transaction_id, key, document.id)
         except BaseException:
@@ -151,12 +158,22 @@ class DocumentManagement:
         )
         return DocumentView(document, principal.username)
 
-    def _insert(self, principal: Principal, document: Document) -> None:
+    def _insert(self, principal: Principal, document: Document, choice: TemplateChoice) -> None:
         with self._unit_of_work() as uow:
             # The role is checked again: it may have been revoked while the file was received.
-            require_role(uow, principal, document.repository_id, Role.CONTRIBUTOR)
+            repository, _ = require_role(uow, principal, document.repository_id, Role.CONTRIBUTOR)
+            template_id = choice.template_id
+            if template_id is not None:
+                require_available(uow, repository.id, template_id)
+            elif not choice.none and repository.default_template_id is not None:
+                available = {t.id for t in uow.templates.list_available(repository.id)}
+                if repository.default_template_id in available:
+                    template_id = repository.default_template_id
             uow.documents.add(document)
             uow.outbox.add(OutboxJob(document.id, document.enqueue_generation))
+            if template_id is not None:
+                # Queued for extraction once the document is indexed (ADR-0019).
+                uow.extractions.save(Extraction(document.id, template_id))
             uow.transaction_id()
             uow.commit()
 

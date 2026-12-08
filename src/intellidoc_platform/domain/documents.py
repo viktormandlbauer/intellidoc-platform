@@ -228,25 +228,41 @@ class Document:
         self.processing_status = target
 
 
+class JobKind(StrEnum):
+    """What a job asks a worker to do (ADR-0007, ADR-0019)."""
+
+    PROCESS = "process"
+    """Extract text, chunk, embed and index the document."""
+    EXTRACT = "extract"
+    """Extract the fields of the document's template."""
+
+
 @dataclass(frozen=True)
 class ProcessingJob:
-    """The message that asks a worker to process a document (ADR-0007)."""
+    """The message that asks a worker to process a document or extract its fields (ADR-0007,
+    ADR-0019); the generation is the document's or the extraction's, by ``kind``."""
 
     document_id: UUID
     enqueue_generation: int
+    kind: JobKind = JobKind.PROCESS
 
 
 @dataclass(frozen=True)
 class OutboxJob:
-    """A processing job to publish after commit (ADR-0007), keyed by document and generation."""
+    """A job to publish after commit (ADR-0007), keyed by document, kind and generation."""
 
     document_id: UUID
     enqueue_generation: int
     published_at: datetime | None = None
+    kind: JobKind = JobKind.PROCESS
 
     @property
     def job(self) -> ProcessingJob:
-        return ProcessingJob(self.document_id, self.enqueue_generation)
+        return ProcessingJob(self.document_id, self.enqueue_generation, self.kind)
+
+    @property
+    def key(self) -> tuple[UUID, JobKind, int]:
+        return (self.document_id, self.kind, self.enqueue_generation)
 
 
 class TextSearchConfig(StrEnum):
@@ -278,6 +294,17 @@ EMBEDDING_DIMENSIONS = 1024
 """Vector dimension of the embedding model BAAI/bge-m3 (ADR-0014); the column type depends on it."""
 
 
+class ChunkKind(StrEnum):
+    """Text chunks come from processing; the ``fields`` chunk holds the extracted values
+    (ADR-0019, rule 7)."""
+
+    TEXT = "text"
+    FIELDS = "fields"
+
+
+FIELDS_CHUNK_SEQ = -1
+
+
 @dataclass(frozen=True)
 class Chunk:
     """A stored passage of a document (ERD ``CHUNK``); ``seq`` orders a document's chunks.
@@ -295,7 +322,10 @@ class Chunk:
     text_search_config: TextSearchConfig
     embedding: Embedding | None = None
     embedding_model: str | None = None
+    kind: ChunkKind = ChunkKind.TEXT
 
     def __post_init__(self) -> None:
         if (self.embedding is None) != (self.embedding_model is None):
             raise ValueError("embedding and embedding_model are set together")
+        if (self.kind is ChunkKind.FIELDS) != (self.seq == FIELDS_CHUNK_SEQ):
+            raise ValueError("the fields chunk, and only it, has seq -1")

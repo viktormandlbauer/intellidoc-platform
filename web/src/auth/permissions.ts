@@ -23,6 +23,13 @@ export function canDeactivateDocument(role: Role, document: DocumentInfo, userId
   return role === 'contributor' && document.uploader.id === userId
 }
 
+/** Who may set a document's template and values: its uploader (Contributor) or a Repo Admin
+ * (REQ-EXT-7, REQ-EXT-9); the same rule as deactivating it. */
+export function canChangeDocument(role: Role, uploaderId: string, userId: string): boolean {
+  if (includesRole(role, 'repo_admin')) return true
+  return role === 'contributor' && uploaderId === userId
+}
+
 /** Roles a member may be given: only a Global Admin appoints Repo Admins. */
 export function assignableRoles(isGlobalAdmin: boolean): Role[] {
   return isGlobalAdmin ? ['reader', 'contributor', 'repo_admin'] : ['reader', 'contributor']

@@ -250,8 +250,10 @@ export interface paths {
          * Upload a PDF (Contributor)
          * @description REQ-DOC-1..3. Creates a new document with status `pending` (REQ-DOC-8).
          *
-         *     Returns 413 above the size limit, 415 if the file is not a PDF or needs a password, and 503
-         *     if the upload could not be completed (try again; a retry creates a new document).
+         *     Returns 413 above the size limit, 415 if the file is not a PDF or needs a password, 422 if
+         *     the template is not available in the repository, and 503 if the upload could not be
+         *     completed (try again; a retry creates a new document). With a template, its fields are
+         *     extracted once the document is indexed (REQ-EXT-6).
          */
         post: operations["upload_document_api_v1_repositories__repository_id__documents_post"];
         delete?: never;
@@ -347,6 +349,10 @@ export interface paths {
          *     `filter` narrows the hits with a boolean expression of terms (REQ-SRCH-6), built from nested
          *     `and`, `or` and `not` blocks; it is evaluated per document. With a filter the query may be
          *     left out. Both kinds of filter can be combined; a hit must satisfy both.
+         *
+         *     `fields` narrows the hits by values extracted with templates (REQ-SRCH-10), `field_facets`
+         *     counts the hits per value of a field (REQ-SRCH-11) and `order` sorts them by a field
+         *     (REQ-SRCH-12). Every hit lists its document's template and values (REQ-SRCH-13).
          *
          *     The query is sent in the body, not in the URL, so it does not end up in access logs.
          */
@@ -519,6 +525,239 @@ export interface paths {
          */
         post: operations["passage_map_api_v1_map_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the global templates
+         * @description The active global templates, for every user (REQ-EXT-3).
+         */
+        get: operations["list_global_templates_api_v1_templates_get"];
+        put?: never;
+        /**
+         * Create a global template (Global Admin)
+         * @description REQ-EXT-1, REQ-EXT-2. A global template can be enabled in every repository; 409 if an
+         *     active global template has the name (case-insensitive).
+         */
+        post: operations["create_global_template_api_v1_templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/templates/{template_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a template
+         * @description A global template, or one of a repository in which the caller has a role (REQ-EXT-4);
+         *     also a deactivated one, so documents can show the template they were extracted with.
+         */
+        get: operations["read_template_api_v1_templates__template_id__get"];
+        /**
+         * Change a template (Global Admin or Repo Admin)
+         * @description REQ-EXT-2. Replaces name, description and fields and increases the version. Key and type
+         *     of a field stay; choices can be added but not removed (422). Values of removed fields are
+         *     deleted. Documents extracted with an older version are `outdated` until extracted again.
+         */
+        put: operations["update_template_api_v1_templates__template_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/templates/{template_id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deactivate a template (Global Admin or Repo Admin)
+         * @description The template can no longer be chosen and is no repository's default any more; documents
+         *     keep their values and stay searchable by them.
+         */
+        post: operations["deactivate_template_api_v1_templates__template_id__deactivate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{repository_id}/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a repository's templates (Reader)
+         * @description The templates that can be chosen in the repository: its own active templates and the
+         *     enabled active global ones, ordered by name, and the default (REQ-EXT-3).
+         */
+        get: operations["list_repository_templates_api_v1_repositories__repository_id__templates_get"];
+        put?: never;
+        /**
+         * Create a repository template (Repo Admin)
+         * @description REQ-EXT-1, REQ-EXT-2. Only members of the repository can read it; 409 if an active
+         *     template of the repository has the name (case-insensitive).
+         */
+        post: operations["create_repository_template_api_v1_repositories__repository_id__templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{repository_id}/templates/{template_id}/enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Enable a global template in a repository (Repo Admin)
+         * @description REQ-EXT-3. Idempotent; 422 for a repository template, which is always available.
+         */
+        put: operations["enable_template_api_v1_repositories__repository_id__templates__template_id__enabled_put"];
+        post?: never;
+        /**
+         * Disable a global template in a repository (Repo Admin)
+         * @description REQ-EXT-3. Idempotent; clears the default if it was this template. Documents keep it.
+         */
+        delete: operations["disable_template_api_v1_repositories__repository_id__templates__template_id__enabled_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{repository_id}/default-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a repository's default template (Repo Admin)
+         * @description REQ-EXT-3, REQ-EXT-5. Uploads without an explicit choice get this template; 422 if it is
+         *     not available in the repository.
+         */
+        put: operations["set_default_template_api_v1_repositories__repository_id__default_template_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{document_id}/extraction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a document's extracted values (Reader)
+         * @description The document's template, the state of its extraction and its values (REQ-EXT-8).
+         */
+        get: operations["read_extraction_api_v1_documents__document_id__extraction_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{document_id}/extraction/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a document's template (Contributor)
+         * @description REQ-EXT-7. A new template deletes the old values and starts an extraction once the
+         *     document is indexed; null removes template and values. A Contributor changes only their own
+         *     documents.
+         */
+        put: operations["set_document_template_api_v1_documents__document_id__extraction_template_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{document_id}/extraction/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extract a document's values again (Contributor)
+         * @description REQ-EXT-7, e.g. after the template changed or the extraction failed. Values set by a user
+         *     are kept. 409 if the document has no template.
+         */
+        post: operations["restart_extraction_api_v1_documents__document_id__extraction_restart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{document_id}/extraction/values/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a value (Contributor)
+         * @description REQ-EXT-9. The value is marked as set by a user and kept when the document is extracted
+         *     again. 422 if the template has no such field or the value does not fit its type; 409 if the
+         *     document has no template.
+         */
+        put: operations["set_field_value_api_v1_documents__document_id__extraction_values__key__put"];
+        post?: never;
+        /**
+         * Clear a value (Contributor)
+         * @description REQ-EXT-9. The next extraction may fill the field again.
+         */
+        delete: operations["clear_field_value_api_v1_documents__document_id__extraction_values__key__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -762,6 +1001,51 @@ export interface components {
              */
             name: string;
         };
+        /** DefaultTemplateUpdate */
+        DefaultTemplateUpdate: {
+            /**
+             * Template Id
+             * @description A template available in the repository; null clears the default
+             */
+            template_id: string | null;
+        };
+        /**
+         * DocumentFieldsResponse
+         * @description A document's template, extraction state and values (REQ-EXT-8).
+         */
+        DocumentFieldsResponse: {
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /** @description null if the document has none */
+            template: components["schemas"]["TemplateRefResponse"] | null;
+            /** @description null without a template */
+            status: components["schemas"]["ExtractionStatus"] | null;
+            /**
+             * Template Version
+             * @description Version of the template the values were last extracted with
+             */
+            template_version: number | null;
+            /**
+             * Error Message
+             * @description Why the last extraction failed
+             */
+            error_message: string | null;
+            /** Extracted At */
+            extracted_at: string | null;
+            /**
+             * Outdated
+             * @description The template changed since the last extraction; restart to apply it
+             */
+            outdated: boolean;
+            /**
+             * Values
+             * @description In the order of the template's fields
+             */
+            values: components["schemas"]["FieldValueResponse"][];
+        };
         /** DocumentListResponse */
         DocumentListResponse: {
             /** Items */
@@ -809,6 +1093,14 @@ export interface components {
             /** @description Processing status (REQ-ING-2) */
             status: components["schemas"]["ProcessingStatus"];
         };
+        /** DocumentTemplateUpdate */
+        DocumentTemplateUpdate: {
+            /**
+             * Template Id
+             * @description A template available in the document's repository; null removes the template and the document's values
+             */
+            template_id: string | null;
+        };
         /** ErrorDetail */
         ErrorDetail: {
             /**
@@ -841,6 +1133,11 @@ export interface components {
              */
             details?: components["schemas"]["ErrorDetail"][] | null;
         };
+        /**
+         * ExtractionStatus
+         * @enum {string}
+         */
+        ExtractionStatus: "pending" | "extracting" | "extracted" | "failed";
         /** FacetValueResponse */
         FacetValueResponse: {
             /**
@@ -865,6 +1162,150 @@ export interface components {
             repositories: components["schemas"]["FacetValueResponse"][];
             /** Uploaders */
             uploaders: components["schemas"]["FacetValueResponse"][];
+            /**
+             * Fields
+             * @description One per requested field facet, in request order (REQ-SRCH-11)
+             */
+            fields: components["schemas"]["FieldFacetResponse"][];
+        };
+        /**
+         * FieldConditionBody
+         * @description Holds for documents whose value of the field satisfies the operator (REQ-SRCH-10).
+         *
+         *     Operators by type: text `equals` (case-insensitive), `contains`, `has_value`; number and
+         *     date `equals`, `at_least`, `below`, `has_value`; choice `equals`, `any_of`, `has_value`.
+         *     `has_value` takes no value, `any_of` one or more, the others exactly one.
+         */
+        FieldConditionBody: {
+            /**
+             * Template Id
+             * Format: uuid
+             */
+            template_id: string;
+            /**
+             * Key
+             * @description Lowercase letter, then lowercase letters, digits or underscores
+             * @example invoice_number
+             */
+            key: string;
+            operator: components["schemas"]["FieldOperator"];
+            /**
+             * Values
+             * @description Numbers as JSON numbers or text, dates as YYYY-MM-DD
+             * @example [
+             *       "1000"
+             *     ]
+             */
+            values?: (string | number)[];
+        };
+        /** FieldFacetResponse */
+        FieldFacetResponse: {
+            /**
+             * Template Id
+             * Format: uuid
+             */
+            template_id: string;
+            /** Key */
+            key: string;
+            type: components["schemas"]["FieldType"];
+            /**
+             * Values
+             * @description Most hits first, then by value; at most 20
+             */
+            values: components["schemas"]["FieldFacetValueResponse"][];
+            /**
+             * Missing
+             * @description Number of hits without a value
+             */
+            missing: number;
+        };
+        /** FieldFacetValueResponse */
+        FieldFacetValueResponse: {
+            /** Value */
+            value: string;
+            /**
+             * Count
+             * @description Number of hits with this value
+             */
+            count: number;
+        };
+        /**
+         * FieldKeyBody
+         * @description A field of a template the caller may read.
+         */
+        FieldKeyBody: {
+            /**
+             * Template Id
+             * Format: uuid
+             */
+            template_id: string;
+            /**
+             * Key
+             * @description Lowercase letter, then lowercase letters, digits or underscores
+             * @example invoice_number
+             */
+            key: string;
+        };
+        /**
+         * FieldOperator
+         * @enum {string}
+         */
+        FieldOperator: "equals" | "contains" | "at_least" | "below" | "any_of" | "has_value";
+        /** FieldSortBody */
+        FieldSortBody: {
+            /**
+             * Template Id
+             * Format: uuid
+             */
+            template_id: string;
+            /**
+             * Key
+             * @description Lowercase letter, then lowercase letters, digits or underscores
+             * @example invoice_number
+             */
+            key: string;
+            /**
+             * Descending
+             * @default false
+             */
+            descending: boolean;
+        };
+        /**
+         * FieldType
+         * @enum {string}
+         */
+        FieldType: "text" | "number" | "date" | "choice";
+        /** FieldValueResponse */
+        FieldValueResponse: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            type: components["schemas"]["FieldType"];
+            /**
+             * Value
+             * @description The value as text: numbers with a decimal point and without exponent, dates as YYYY-MM-DD
+             */
+            value: string;
+            /**
+             * Page
+             * @description Page the value was found on, if the model named one
+             */
+            page: number | null;
+            /**
+             * Manual
+             * @description Set by a user; kept when the document is extracted again
+             */
+            manual: boolean;
+        };
+        /** FieldValueUpdate */
+        FieldValueUpdate: {
+            /**
+             * Value
+             * @description Text of up to 1000 characters, a number, a date (YYYY-MM-DD) or one of the field's choices
+             * @example 2024-117
+             */
+            value: string | number;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -874,6 +1315,19 @@ export interface components {
              * @constant
              */
             status: "ok";
+        };
+        /** HitFieldResponse */
+        HitFieldResponse: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            type: components["schemas"]["FieldType"];
+            /**
+             * Value
+             * @description The value as text: numbers with a decimal point and without exponent, dates as YYYY-MM-DD
+             */
+            value: string;
         };
         /** MapNeighbourResponse */
         MapNeighbourResponse: {
@@ -1098,6 +1552,23 @@ export interface components {
             name: string;
             /** @description The caller's role in the repository; a Global Admin acts as repo_admin */
             role: components["schemas"]["Role"];
+            /**
+             * Default Template Id
+             * @description Template of uploads that choose none explicitly (REQ-EXT-5)
+             */
+            default_template_id?: string | null;
+        };
+        /** RepositoryTemplatesResponse */
+        RepositoryTemplatesResponse: {
+            /**
+             * Items
+             * @description Templates that can be chosen in the repository: its own and the enabled global ones (REQ-EXT-3)
+             */
+            items: components["schemas"]["TemplateResponse"][];
+            /** Default Template Id */
+            default_template_id: string | null;
+            /** Enabled Global Template Ids */
+            enabled_global_template_ids: string[];
         };
         /** RepositoryUpdate */
         RepositoryUpdate: {
@@ -1184,7 +1655,7 @@ export interface components {
             excerpt: string;
             /**
              * Score
-             * @description Relevance; hits are ordered by it, descending
+             * @description Relevance; hits are ordered by it, descending, unless `order` is given
              */
             score: number;
             uploader: components["schemas"]["UploaderResponse"];
@@ -1193,6 +1664,16 @@ export interface components {
              * Format: date-time
              */
             uploaded_at: string;
+            /**
+             * Template Name
+             * @description The document's template, if it has one
+             */
+            template_name: string | null;
+            /**
+             * Fields
+             * @description The document's extracted values, in template order (REQ-SRCH-13)
+             */
+            fields: components["schemas"]["HitFieldResponse"][];
         };
         /**
          * SearchRequest
@@ -1201,7 +1682,7 @@ export interface components {
         SearchRequest: {
             /**
              * Query
-             * @description Free text or an exact term, e.g. a contract number (REQ-SRCH-1); ranks the hits. May be left out if `filter` is given.
+             * @description Free text or an exact term, e.g. a contract number (REQ-SRCH-1); ranks the hits. May be left out if `filter` or `fields` is given.
              * @example 2024-117
              */
             query?: string | null;
@@ -1247,6 +1728,18 @@ export interface components {
             /** @description Narrow the search further (US-17) */
             filters?: components["schemas"]["SearchFilters"] | null;
             /**
+             * Fields
+             * @description Only documents whose extracted values satisfy every condition (REQ-SRCH-10). A field of a template the caller cannot read matches nothing; an unknown key is 422. Without `query` and `filter`, the hits are the matching documents, newest first.
+             */
+            fields?: components["schemas"]["FieldConditionBody"][] | null;
+            /**
+             * Field Facets
+             * @description Count the hits per value of these text or choice fields (REQ-SRCH-11)
+             */
+            field_facets?: components["schemas"]["FieldKeyBody"][] | null;
+            /** @description Order the hits by this field's value instead of relevance; hits without a value come last (REQ-SRCH-12) */
+            order?: components["schemas"]["FieldSortBody"] | null;
+            /**
              * Offset
              * @description Number of hits to skip
              * @default 0
@@ -1281,6 +1774,124 @@ export interface components {
              */
             semantic: boolean;
             facets: components["schemas"]["FacetsResponse"];
+        };
+        /**
+         * TemplateBody
+         * @description A template as created or changed; a change replaces name, description and fields.
+         */
+        TemplateBody: {
+            /**
+             * Name
+             * @description Unique among the active templates of its scope, case-insensitively
+             * @example Invoice
+             */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /**
+             * Fields
+             * @description Keys are unique; a field left out of a change loses its values
+             */
+            fields: components["schemas"]["TemplateFieldBody"][];
+        };
+        /**
+         * TemplateFieldBody
+         * @description One field of a template (REQ-EXT-1). Key and type of a field cannot be changed.
+         */
+        TemplateFieldBody: {
+            /**
+             * Key
+             * @description Lowercase letter, then lowercase letters, digits or underscores
+             * @example invoice_number
+             */
+            key: string;
+            /**
+             * Label
+             * @example Invoice number
+             */
+            label: string;
+            type: components["schemas"]["FieldType"];
+            /**
+             * Choices
+             * @description Only and always for `choice` fields: 1 to 50 values of up to 100 characters, distinct case-insensitively; none can be removed later
+             */
+            choices?: string[];
+            /**
+             * Instruction
+             * @description A hint for the model, e.g. where the value usually is
+             * @example The total including VAT
+             */
+            instruction?: string | null;
+        };
+        /** TemplateFieldResponse */
+        TemplateFieldResponse: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            type: components["schemas"]["FieldType"];
+            /** Choices */
+            choices: string[];
+            /** Instruction */
+            instruction: string | null;
+        };
+        /** TemplateListResponse */
+        TemplateListResponse: {
+            /**
+             * Items
+             * @description Ordered by name
+             */
+            items: components["schemas"]["TemplateResponse"][];
+        };
+        /** TemplateRefResponse */
+        TemplateRefResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Version */
+            version: number;
+            /** Active */
+            active: boolean;
+        };
+        /** TemplateResponse */
+        TemplateResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Repository Id
+             * @description null for a global template
+             */
+            repository_id: string | null;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string | null;
+            /** Fields */
+            fields: components["schemas"]["TemplateFieldResponse"][];
+            /**
+             * Version
+             * @description Increases with every change
+             */
+            version: number;
+            /** Active */
+            active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /**
          * TermFilter
@@ -2410,7 +3021,10 @@ export interface operations {
     };
     upload_document_api_v1_repositories__repository_id__documents_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Extraction template (REQ-EXT-5): the ID of a template available in the repository, or `none`. Left out: the repository's default template, if it has one. */
+                template?: string | null;
+            };
             header?: never;
             path: {
                 repository_id: string;
@@ -3395,6 +4009,1018 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_global_templates_api_v1_templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateListResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_global_template_api_v1_templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_template_api_v1_templates__template_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_template_api_v1_templates__template_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deactivate_template_api_v1_templates__template_id__deactivate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_repository_templates_api_v1_repositories__repository_id__templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryTemplatesResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_repository_template_api_v1_repositories__repository_id__templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    enable_template_api_v1_repositories__repository_id__templates__template_id__enabled_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: string;
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    disable_template_api_v1_repositories__repository_id__templates__template_id__enabled_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: string;
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    set_default_template_api_v1_repositories__repository_id__default_template_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repository_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefaultTemplateUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_extraction_api_v1_documents__document_id__extraction_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentFieldsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    set_document_template_api_v1_documents__document_id__extraction_template_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentTemplateUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentFieldsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    restart_extraction_api_v1_documents__document_id__extraction_restart_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentFieldsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    set_field_value_api_v1_documents__document_id__extraction_values__key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FieldValueUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentFieldsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    clear_field_value_api_v1_documents__document_id__extraction_values__key__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentFieldsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

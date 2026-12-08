@@ -9,8 +9,8 @@ import pytest
 from pydantic import SecretStr
 
 from intellidoc_platform.adapters.outbound.answer.openai_chat import TEMPERATURE, OpenAiChatModel
-from intellidoc_platform.application.ports import AnswerModelFailed
-from intellidoc_platform.domain.answers import PromptLimits, build_prompt
+from intellidoc_platform.application.ports import AnswerModelFailed, ExtractionModelFailed
+from intellidoc_platform.domain.answers import Prompt, PromptLimits, build_prompt
 from intellidoc_platform.domain.search import Passage
 
 API_KEY = "sk-test-secret-key-0123456789"
@@ -139,3 +139,62 @@ def test_the_timeout_is_passed_to_the_request() -> None:
         return httpx2.Response(200, json=_completion("Drei Monate [1]."))
 
     _model(httpx2.MockTransport(handle)).generate(PROMPT, max_tokens=10, timeout=42)
+
+
+# --- Field extraction (ADR-0019) --------------------------------------------------------------
+
+EXTRACTION_PROMPT = Prompt(system="Extract.", user="Fields: ... Document: RE-1", passages=())
+SCHEMA: dict[str, object] = {"type": "object", "properties": {}, "required": []}
+
+
+def test_extraction_asks_for_json_matching_the_schema_at_temperature_zero() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json=_completion(' {"number": null} '))
+
+    content = _model(httpx2.MockTransport(handle)).extract(
+        EXTRACTION_PROMPT, SCHEMA, max_tokens=512, timeout=300
+    )
+
+    assert content == '{"number": null}'
+    (request,) = requests
+    assert request.extensions["timeout"]["read"] == 300
+    assert json.loads(request.content) == {
+        "model": "local-model",
+        "messages": [
+            {"role": "system", "content": "Extract."},
+            {"role": "user", "content": "Fields: ... Document: RE-1"},
+        ],
+        "max_tokens": 512,
+        "temperature": 0,
+        "stream": False,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "fields", "strict": True, "schema": SCHEMA},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("outcome", "message"),
+    [
+        (httpx2.Response(500), "responded 500"),
+        (httpx2.Response(200, json=_completion(None)), "no usable answer"),
+        (httpx2.ReadTimeout("timed out"), "timeout"),
+        (httpx2.ConnectError("refused"), "cannot be reached"),
+    ],
+)
+def test_extraction_failures_raise_extraction_model_failed(
+    outcome: httpx2.Response | Exception, message: str
+) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    with pytest.raises(ExtractionModelFailed, match=message):
+        _model(httpx2.MockTransport(handle)).extract(
+            EXTRACTION_PROMPT, SCHEMA, max_tokens=10, timeout=30
+        )

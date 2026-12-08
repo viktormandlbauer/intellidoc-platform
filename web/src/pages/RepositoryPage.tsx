@@ -7,6 +7,7 @@ import { canManageRepository, ROLE_LABELS } from '../auth/permissions'
 import { DocumentsPanel } from '../components/DocumentsPanel'
 import { MembersPanel } from '../components/MembersPanel'
 import { RepositorySettingsPanel } from '../components/RepositorySettingsPanel'
+import { RepositoryTemplatesPanel } from '../components/RepositoryTemplatesPanel'
 
 export function RepositoryPage() {
   const { repositoryId = '' } = useParams()
@@ -36,6 +37,7 @@ export function RepositoryPage() {
         <Tabs.List>
           <Tabs.Tab value="documents">Documents</Tabs.Tab>
           {manage && <Tabs.Tab value="members">Members</Tabs.Tab>}
+          {manage && <Tabs.Tab value="templates">Templates</Tabs.Tab>}
           {manage && <Tabs.Tab value="settings">Settings</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="documents" pt="md">
@@ -44,6 +46,11 @@ export function RepositoryPage() {
         {manage && (
           <Tabs.Panel value="members" pt="md">
             <MembersPanel repositoryId={data.id} />
+          </Tabs.Panel>
+        )}
+        {manage && (
+          <Tabs.Panel value="templates" pt="md">
+            <RepositoryTemplatesPanel repository={data} />
           </Tabs.Panel>
         )}
         {manage && (

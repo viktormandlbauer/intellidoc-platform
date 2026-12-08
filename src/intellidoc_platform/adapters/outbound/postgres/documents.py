@@ -36,6 +36,7 @@ from intellidoc_platform.adapters.outbound.postgres.tables import (
     chunks,
     context_documents,
     contexts,
+    document_extractions,
     documents,
     outbox_jobs,
     repositories,
@@ -46,7 +47,9 @@ from intellidoc_platform.application.ports import StatementTimedOut, Transaction
 from intellidoc_platform.domain.contexts import Context, SelectedDocument
 from intellidoc_platform.domain.documents import (
     Chunk,
+    ChunkKind,
     Document,
+    JobKind,
     OutboxJob,
     ProcessingJob,
     ProcessingStatus,
@@ -119,10 +122,14 @@ class PostgresRepositoryCatalog:
         return list(self._connection.execute(query).scalars())
 
     @staticmethod
-    def _visible(user_id: UUID, *, all_active: bool) -> Select[UUID, str, bool, str]:
+    def _visible(user_id: UUID, *, all_active: bool) -> Select[UUID, str, bool, UUID | None, str]:
         membership = repository_memberships
         query = select(
-            repositories.c.id, repositories.c.name, repositories.c.active, membership.c.role
+            repositories.c.id,
+            repositories.c.name,
+            repositories.c.active,
+            repositories.c.default_template_id,
+            membership.c.role,
         ).select_from(
             repositories.outerjoin(
                 membership,
@@ -147,11 +154,20 @@ class PostgresRepositoryCatalog:
 
 
 def _repository_values(repository: Repository) -> dict[str, object]:
-    return {"name": repository.name.value, "active": repository.active}
+    return {
+        "name": repository.name.value,
+        "active": repository.active,
+        "default_template_id": repository.default_template_id,
+    }
 
 
-def _to_repository(row: Row[UUID, str, bool] | Row[UUID, str, bool, str | None]) -> Repository:
-    return Repository(id=row.id, name=RepositoryName(row.name), active=row.active)
+def _to_repository(row: Row[*tuple[object, ...]]) -> Repository:
+    return Repository(
+        id=row.id,
+        name=RepositoryName(row.name),
+        active=row.active,
+        default_template_id=row.default_template_id,
+    )
 
 
 class PostgresMembershipRepository:
@@ -475,6 +491,7 @@ class PostgresOutboxRepository:
         self._connection.execute(
             insert(outbox_jobs).values(
                 document_id=job.document_id,
+                kind=job.kind.value,
                 enqueue_generation=job.enqueue_generation,
                 published_at=job.published_at,
             )
@@ -490,7 +507,9 @@ class PostgresOutboxRepository:
         query = (
             select(outbox_jobs)
             .where(outbox_jobs.c.published_at.is_(None))
-            .order_by(outbox_jobs.c.enqueue_generation, outbox_jobs.c.document_id)
+            .order_by(
+                outbox_jobs.c.enqueue_generation, outbox_jobs.c.document_id, outbox_jobs.c.kind
+            )
             .limit(limit)
         )
         if lock:
@@ -500,6 +519,7 @@ class PostgresOutboxRepository:
                 document_id=row.document_id,
                 enqueue_generation=row.enqueue_generation,
                 published_at=_utc(row.published_at),
+                kind=JobKind(row.kind),
             )
             for row in self._connection.execute(query)
         ]
@@ -509,15 +529,18 @@ class PostgresOutboxRepository:
             update(outbox_jobs)
             .where(
                 outbox_jobs.c.document_id == job.document_id,
+                outbox_jobs.c.kind == job.kind.value,
                 outbox_jobs.c.enqueue_generation == job.enqueue_generation,
             )
             .values(published_at=published_at)
         )
 
     def delete_published_before(self, cutoff: datetime, *, limit: int) -> int:
-        key = tuple_(outbox_jobs.c.document_id, outbox_jobs.c.enqueue_generation)
+        key = tuple_(
+            outbox_jobs.c.document_id, outbox_jobs.c.kind, outbox_jobs.c.enqueue_generation
+        )
         batch = (
-            select(outbox_jobs.c.document_id, outbox_jobs.c.enqueue_generation)
+            select(outbox_jobs.c.document_id, outbox_jobs.c.kind, outbox_jobs.c.enqueue_generation)
             .where(outbox_jobs.c.published_at < cutoff)
             .limit(limit)
             .with_for_update(skip_locked=True)
@@ -535,11 +558,42 @@ class PostgresChunkRepository:
     def replace(self, document_id: UUID, new_chunks: Sequence[Chunk]) -> None:
         if any(chunk.document_id != document_id for chunk in new_chunks):
             raise ValueError("every chunk must belong to the document")
+        if any(chunk.kind is not ChunkKind.TEXT for chunk in new_chunks):
+            raise ValueError("only text chunks are replaced")
         with _statement_limit():
-            self._replace(document_id, new_chunks)
+            self._connection.execute(
+                delete(chunks).where(
+                    chunks.c.document_id == document_id, chunks.c.kind == ChunkKind.TEXT.value
+                )
+            )
+            self._insert(new_chunks)
 
-    def _replace(self, document_id: UUID, new_chunks: Sequence[Chunk]) -> None:
-        self._connection.execute(delete(chunks).where(chunks.c.document_id == document_id))
+    def replace_fields(self, document_id: UUID, chunk: Chunk | None) -> None:
+        if chunk is not None and (
+            chunk.document_id != document_id or chunk.kind is not ChunkKind.FIELDS
+        ):
+            raise ValueError("the chunk must be the document's fields chunk")
+        self._connection.execute(
+            delete(chunks).where(
+                chunks.c.document_id == document_id, chunks.c.kind == ChunkKind.FIELDS.value
+            )
+        )
+        if chunk is not None:
+            self._insert([chunk])
+
+    def delete_fields_of_template(self, template_id: UUID) -> None:
+        self._connection.execute(
+            delete(chunks).where(
+                chunks.c.kind == ChunkKind.FIELDS.value,
+                chunks.c.document_id.in_(
+                    select(document_extractions.c.document_id).where(
+                        document_extractions.c.template_id == template_id
+                    )
+                ),
+            )
+        )
+
+    def _insert(self, new_chunks: Sequence[Chunk]) -> None:
         if not new_chunks:
             return
         # Bind parameter names differ from the column names, which SQLAlchemy reserves.
@@ -556,6 +610,7 @@ class PostgresChunkRepository:
             tsv_simple=func.to_tsvector(cast("simple", REGCONFIG), bindparam("p_text")),
             embedding=bindparam("p_embedding", type_=chunks.c.embedding.type),
             embedding_model=bindparam("p_embedding_model"),
+            kind=bindparam("p_kind"),
         )
         self._connection.execute(
             statement,
@@ -570,6 +625,7 @@ class PostgresChunkRepository:
                     "p_config": chunk.text_search_config.value,
                     "p_embedding": list(chunk.embedding) if chunk.embedding else None,
                     "p_embedding_model": chunk.embedding_model,
+                    "p_kind": chunk.kind.value,
                 }
                 for chunk in new_chunks
             ],
@@ -587,6 +643,7 @@ class PostgresChunkRepository:
                 chunks.c.text_search_config,
                 chunks.c.embedding,
                 chunks.c.embedding_model,
+                chunks.c.kind,
             )
             .where(chunks.c.document_id == document_id)
             .order_by(chunks.c.seq)
@@ -604,6 +661,7 @@ class PostgresChunkRepository:
                 # to single precision gives exactly the stored values.
                 embedding=None if row.embedding is None else tuple(array("f", row.embedding)),
                 embedding_model=row.embedding_model,
+                kind=ChunkKind(row.kind),
             )
             for row in self._connection.execute(query)
         ]

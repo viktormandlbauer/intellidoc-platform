@@ -23,12 +23,19 @@ from intellidoc_platform.application.ports import (
 )
 from intellidoc_platform.domain.access import RepositoryScope, repository_scope
 from intellidoc_platform.domain.errors import DomainError, InvalidValue, ServiceUnavailable
+from intellidoc_platform.domain.extraction import Template, TemplateField, manual_value
 from intellidoc_platform.domain.search import (
     NO_FILTER,
+    NO_OPTIONS,
     Facets,
+    FieldCondition,
+    FieldOperator,
+    FieldOrder,
+    FieldRef,
     Filter,
     MatchKind,
     Passage,
+    ResultOptions,
     SearchFilter,
     SearchHit,
     SearchQuery,
@@ -50,6 +57,46 @@ class ScopeUnavailable(ServiceUnavailable):
 
     def __init__(self) -> None:
         super().__init__("The search scope cannot be determined; try again later.")
+
+
+@dataclass(frozen=True)
+class FieldKey:
+    """A field named by a client: template and key (REQ-SRCH-10..12)."""
+
+    template_id: UUID
+    key: str
+
+
+@dataclass(frozen=True)
+class FieldQuery:
+    """A field condition as a client sends it; values are converted to the field's type."""
+
+    field: FieldKey
+    operator: FieldOperator
+    values: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class FieldSort:
+    field: FieldKey
+    descending: bool = False
+
+
+@dataclass(frozen=True)
+class FieldRequest:
+    """The field part of a search: conditions, facets and order (US-23)."""
+
+    conditions: tuple[FieldQuery, ...] = ()
+    facets: tuple[FieldKey, ...] = ()
+    order: FieldSort | None = None
+
+
+NO_FIELDS = FieldRequest()
+
+
+def _spec(templates: dict[UUID, Template], key: FieldKey) -> TemplateField | None:
+    template = templates.get(key.template_id)
+    return None if template is None else template.field(key.key)
 
 
 @dataclass(frozen=True)
@@ -116,6 +163,7 @@ class DocumentSearch:
         offset: int,
         limit: int,
         filter_by: Filter | None = None,
+        fields: FieldRequest = NO_FIELDS,
     ) -> SearchResult:
         """Hits of all repositories the Principal may search, or of the requested ones, that
         satisfy ``filters``.
@@ -124,15 +172,23 @@ class DocumentSearch:
         role gives ``NotFound``; an empty scope or a filter that matches nothing gives an empty
         result without querying the index. ``filter_by`` restricts the hits to the documents for
         which it holds; without ``query`` it needs at least one term that is not negated, to
-        look the documents up by.
+        look the documents up by, or a field condition (REQ-SRCH-10).
         """
         text = None if query is None else search_text(query)
         checked = None if filter_by is None else search_filter(filter_by)
-        if text is None and (checked is None or not positive_terms(checked)):
+        if (
+            text is None
+            and (checked is None or not positive_terms(checked))
+            and not fields.conditions
+        ):
             raise InvalidValue(
-                "A search needs a query or a filter with at least one term that is not negated."
+                "A search needs a query, a filter with at least one term that is not negated, "
+                "or a field condition."
             )
         scope = self._scope(principal, repository_ids)
+        options = NO_OPTIONS
+        if scope is not None:
+            filters, options = self._fields(scope, filters, fields)
         if scope is None or filters.matches_nothing:
             return SearchResult(
                 hits=[], total=0, offset=offset, limit=limit, semantic=text is not None
@@ -142,7 +198,9 @@ class DocumentSearch:
         else:
             embedded, semantic = self._query(text, filters)
             search_query = replace(embedded, search_filter=checked)
-        page = self._index.search(scope, search_query, filters=filters, offset=offset, limit=limit)
+        page = self._index.search(
+            scope, search_query, filters=filters, options=options, offset=offset, limit=limit
+        )
         return SearchResult(
             hits=page.hits,
             total=page.total,
@@ -173,6 +231,54 @@ class DocumentSearch:
         search_query, semantic = self._query(text, filters)
         passages = self._index.passages(scope, search_query, filters=filters, limit=limit)
         return PassageResult(passages=passages, semantic=semantic)
+
+    def _fields(
+        self, scope: RepositoryScope, filters: SearchFilter, request: FieldRequest
+    ) -> tuple[SearchFilter, ResultOptions]:
+        """Field conditions, facets and order checked against the templates the scope can see:
+        global ones and those of its repositories (REQ-SRCH-10..12)."""
+        keys = [c.field for c in request.conditions] + list(request.facets)
+        if request.order is not None:
+            keys.append(request.order.field)
+        if not keys:
+            return filters, NO_OPTIONS
+        with self._unit_of_work() as uow:
+            loaded = uow.templates.get_many({k.template_id for k in keys})
+        templates = {
+            i: t
+            for i, t in loaded.items()
+            if t.repository_id is None or t.repository_id in scope.repository_ids
+        }
+        conditions: list[FieldCondition] = []
+        invisible = False
+        for query in request.conditions:
+            if query.field.template_id not in templates:
+                invisible = True
+                continue
+            spec = _spec(templates, query.field)
+            if spec is None:
+                raise InvalidValue(f"The template has no field '{query.field.key}'.")
+            ref = FieldRef(query.field.template_id, spec.key, spec.type)
+            values = (
+                tuple(str(v) for v in query.values)
+                if query.operator is FieldOperator.CONTAINS
+                else tuple(manual_value(spec, v) for v in query.values)
+            )
+            conditions.append(FieldCondition(ref, query.operator, values))
+
+        def ref_of(key: FieldKey) -> FieldRef:
+            spec = _spec(templates, key)
+            if spec is None:
+                raise InvalidValue(f"Unknown field '{key.key}' of template {key.template_id}.")
+            return FieldRef(key.template_id, spec.key, spec.type)
+
+        order = (
+            None
+            if request.order is None
+            else FieldOrder(ref_of(request.order.field), request.order.descending)
+        )
+        options = ResultOptions(facet_fields=tuple(ref_of(k) for k in request.facets), order=order)
+        return replace(filters, fields=tuple(conditions), fields_match_nothing=invisible), options
 
     def _scope(
         self, principal: Principal, repository_ids: Collection[UUID] | None

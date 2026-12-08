@@ -20,6 +20,7 @@ import {
   IconCheck,
   IconFileText,
   IconFilter,
+  IconForms,
   IconPlus,
   IconSearch,
 } from '@tabler/icons-react'
@@ -27,14 +28,16 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api, errorMessage, unwrap, type SearchHit } from '../api/client'
-import { useContextDetails, useRepositories } from '../api/queries'
+import { useContextDetails, useRepositories, useSearchableTemplates } from '../api/queries'
 import { KeywordOnlyBadge } from '../components/AnswerCard'
 import { AskPanel, ContextPanel } from '../components/ContextPanel'
+import { FieldFiltersPanel } from '../components/FieldFiltersPanel'
 import { QueryBuilder } from '../components/QueryBuilder'
 import { SearchFiltersPanel } from '../components/SearchFiltersPanel'
 import { formatDate } from '../format'
 import { documentViewerPath } from '../paths'
 import { useToggleContextDocument } from '../search/contexts'
+import { DEFAULT_FIELDS, activeFieldCount, toApiFields, type FieldState } from '../search/fields'
 import { describeFilter, newGroup, searchProblem, toApiFilter, type ApiFilter, type GroupBlock } from '../search/filter'
 import {
   DEFAULT_FILTERS,
@@ -138,6 +141,12 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
   const [page, setPage] = useState(1)
   const [showFilters, setShowFilters] = useState(false)
   const [knownUploaders, setKnownUploaders] = useState<Map<string, string>>(new Map())
+  const [fields, setFields] = useState<FieldState>(DEFAULT_FIELDS)
+  const [showFields, setShowFields] = useState(false)
+  const templates = useSearchableTemplates(repositories.data?.items ?? [])
+  const template = templates.find((t) => t.id === fields.templateId)
+  const apiFields = useMemo(() => toApiFields(fields, template), [fields, template])
+  const hasConditions = (apiFields.fields?.length ?? 0) > 0
   const toggle = useToggleContextDocument(contextId)
   const rangeError = dateRangeError(filters)
   const apiFilters = useMemo(() => toApiFilters(filters), [filters])
@@ -146,8 +155,12 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
   const filter = useMemo(() => (builderOpen ? toApiFilter(builder) : null), [builderOpen, builder])
 
   const search = useQuery({
-    queryKey: ['search', submitted, filters, page],
-    enabled: submitted !== null && rangeError === null,
+    queryKey: ['search', submitted, filters, apiFields, page],
+    // A search by field conditions only stops when they are removed (REQ-SRCH-10).
+    enabled:
+      submitted !== null &&
+      rangeError === null &&
+      (submitted.query !== null || submitted.filter !== null || hasConditions),
     placeholderData: keepPreviousData,
     queryFn: async () =>
       unwrap(
@@ -157,6 +170,7 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
             filter: submitted!.filter ?? undefined,
             repository_ids: repositoryScope(filters),
             filters: apiFilters,
+            ...apiFields,
             offset: (page - 1) * PAGE_SIZE,
             limit: PAGE_SIZE,
           },
@@ -180,9 +194,9 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
     event.preventDefault()
     const trimmed = input.trim()
     const query = trimmed === '' ? null : trimmed
-    const reason = searchProblem(query, filter)
+    const reason = searchProblem(query, filter, hasConditions)
     // An empty form is not an error worth showing; only an unusable filter is.
-    setProblem(query === null && filter === null ? null : reason)
+    setProblem(query === null && filter === null && !hasConditions ? null : reason)
     if (reason !== null) return
     setPage(1)
     setSubmitted({ query, filter })
@@ -190,6 +204,12 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
 
   const totalPages = search.data ? Math.ceil(search.data.total / PAGE_SIZE) : 0
   const activeFilters = activeFilterCount(filters)
+  const activeFields = activeFieldCount(fields)
+
+  function changeFields(next: FieldState) {
+    setPage(1)
+    setFields(next)
+  }
 
   return (
     <Stack>
@@ -230,6 +250,15 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
             >
               Filters
             </Button>
+            <Button
+              variant={showFields ? 'light' : 'default'}
+              leftSection={<IconForms size={16} />}
+              onClick={() => setShowFields((shown) => !shown)}
+              aria-expanded={showFields}
+              rightSection={activeFields > 0 ? <Badge size="xs" circle>{activeFields}</Badge> : undefined}
+            >
+              Fields
+            </Button>
           </Group>
           {/* The builder's state lives here, so closing and reopening it keeps the blocks. */}
           {builderOpen && (
@@ -263,6 +292,15 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
           repositories={repositories.data?.items ?? []}
           facets={search.data?.facets}
           knownUploaders={knownUploaders}
+        />
+      </Collapse>
+
+      <Collapse expanded={showFields}>
+        <FieldFiltersPanel
+          value={fields}
+          onChange={changeFields}
+          templates={templates}
+          facets={search.data?.facets.fields}
         />
       </Collapse>
 
@@ -331,6 +369,20 @@ function SearchHitCard({ hit, selected, canSelect, busy, onToggle }: SearchHitCa
           </Button>
         )}
       </Group>
+      {hit.fields.length > 0 && (
+        <Group gap={6} mt={6}>
+          {hit.template_name && (
+            <Badge size="sm" variant="light">
+              {hit.template_name}
+            </Badge>
+          )}
+          {hit.fields.map((field) => (
+            <Badge key={field.key} size="sm" variant="default" tt="none" fw={400}>
+              {field.label}: {field.value}
+            </Badge>
+          ))}
+        </Group>
+      )}
       {/* Document text is rendered as text, never as HTML (ADR-0013). */}
       <Text size="sm" mt="xs" style={{ whiteSpace: 'pre-wrap' }}>
         {hit.excerpt}

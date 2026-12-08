@@ -97,6 +97,26 @@ def ensure_can_deactivate_document(principal: Principal, role: Role, document: D
     raise Forbidden("Only the uploader or a Repo Admin can deactivate this document.")
 
 
+def ensure_can_change_document(principal: Principal, role: Role, document: Document) -> None:
+    """A Contributor changes the template and values of documents they uploaded, a Repo Admin
+    of any (REQ-EXT-7, REQ-EXT-9); the same rule as deactivation (REQ-DOC-6)."""
+    if role.includes(Role.REPO_ADMIN):
+        return
+    if role is Role.CONTRIBUTOR and document.uploader_id == principal.user_id:
+        return
+    raise Forbidden("Only the uploader or a Repo Admin can change this document.")
+
+
+def template_not_found() -> NotFound:
+    return NotFound("The template does not exist.")
+
+
+def ensure_can_manage_global_templates(principal: Principal) -> None:
+    """Only a Global Admin creates and changes global templates (REQ-EXT-1, REQ-EXT-2)."""
+    if not principal.is_global_admin:
+        raise Forbidden("Only a Global Admin can manage global templates.")
+
+
 def ensure_can_set_member_role(principal: Principal, current: Role | None, new: Role) -> None:
     """Rules for granting or changing a role, for a Principal who acts as Repo Admin.
 

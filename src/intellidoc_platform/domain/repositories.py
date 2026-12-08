@@ -73,6 +73,8 @@ class Repository:
     id: UUID
     name: RepositoryName
     active: bool = True
+    default_template_id: UUID | None = None
+    """One of the repository's available extraction templates (REQ-EXT-3), or none."""
 
 
 @dataclass(frozen=True)

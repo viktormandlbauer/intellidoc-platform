@@ -6,7 +6,7 @@ Each unit of work collects its writes and applies them to the shared committed s
 
 import itertools
 import threading
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime
 from enum import Enum, auto
@@ -21,12 +21,21 @@ from intellidoc_platform.application.ports import (
 from intellidoc_platform.domain.contexts import Context, SelectedDocument
 from intellidoc_platform.domain.documents import (
     Chunk,
+    ChunkKind,
     Document,
+    JobKind,
     OutboxJob,
     ProcessingJob,
     ProcessingStatus,
 )
 from intellidoc_platform.domain.errors import RepositoryNameTaken, UsernameTaken
+from intellidoc_platform.domain.extraction import (
+    Extraction,
+    ExtractionStatus,
+    FieldValue,
+    Template,
+    TemplateNameTaken,
+)
 from intellidoc_platform.domain.repositories import Member, Repository, Role
 from intellidoc_platform.domain.users import User, Username
 
@@ -56,16 +65,23 @@ class InMemoryStore:
         self.repositories: dict[UUID, Repository] = {}
         self.memberships: dict[tuple[UUID, UUID], Role] = {}
         self.documents: dict[UUID, Document] = {}
-        self.outbox: dict[tuple[UUID, int], OutboxJob] = {}
+        self.outbox: dict[tuple[UUID, JobKind, int], OutboxJob] = {}
         self.chunks: dict[UUID, list[Chunk]] = {}
         self.contexts: dict[UUID, Context] = {}
         self.context_documents: dict[tuple[UUID, UUID], datetime] = {}
+        self.templates: dict[UUID, Template] = {}
+        self.repository_templates: set[tuple[UUID, UUID]] = set()
+        self.extractions: dict[UUID, Extraction] = {}
+        self.field_values: dict[UUID, tuple[UUID, list[FieldValue]]] = {}
+        """Per document: its template and values."""
         self.commit_lock = threading.Lock()
         self.context_lock = threading.Lock()
         self.global_admin_lock = threading.Lock()
         self.repository_lock = threading.Lock()
         self.document_locks: dict[UUID, threading.Lock] = {}
-        self.locked_outbox: set[tuple[UUID, int]] = set()
+        self.template_locks: dict[UUID, threading.Lock] = {}
+        self.extraction_locks: dict[UUID, threading.Lock] = {}
+        self.locked_outbox: set[tuple[UUID, JobKind, int]] = set()
         self.commit_fault: CommitFault | None = None
         self.chunk_write_fault: Exception | None = None
         """Raised by the next ``chunks.replace``, e.g. to simulate a statement timeout."""
@@ -93,12 +109,20 @@ class _Changes:
         self.repositories: dict[UUID, Repository] = {}
         self.memberships: dict[tuple[UUID, UUID], Role | object] = {}
         self.documents: dict[UUID, Document] = {}
-        self.outbox: dict[tuple[UUID, int], OutboxJob | object] = {}
+        self.outbox: dict[tuple[UUID, JobKind, int], OutboxJob | object] = {}
         self.chunks: dict[UUID, list[Chunk]] = {}
         self.contexts: dict[UUID, Context | object] = {}
         self.context_documents: dict[tuple[UUID, UUID], datetime | object] = {}
+        self.templates: dict[UUID, Template] = {}
+        self.repository_templates: dict[tuple[UUID, UUID], bool] = {}
+        self.extractions: dict[UUID, Extraction | object] = {}
+        self.field_values: dict[UUID, tuple[UUID, list[FieldValue]] | object] = {}
 
     def clear(self) -> None:
+        self.templates.clear()
+        self.repository_templates.clear()
+        self.extractions.clear()
+        self.field_values.clear()
         self.contexts.clear()
         self.context_documents.clear()
         self.users.clear()
@@ -144,7 +168,7 @@ class _Tables:
         documents.update(self._changes.documents)
         return documents
 
-    def outbox(self) -> dict[tuple[UUID, int], OutboxJob]:
+    def outbox(self) -> dict[tuple[UUID, JobKind, int], OutboxJob]:
         with self._store.commit_lock:
             outbox = dict(self._store.outbox)
         for key, job in self._changes.outbox.items():
@@ -163,6 +187,32 @@ class _Tables:
         with self._store.commit_lock:
             rows = dict(self._store.context_documents)
         return _overlay(rows, self._changes.context_documents, datetime)
+
+    def templates(self) -> dict[UUID, Template]:
+        with self._store.commit_lock:
+            templates = dict(self._store.templates)
+        templates.update(self._changes.templates)
+        return templates
+
+    def repository_templates(self) -> set[tuple[UUID, UUID]]:
+        with self._store.commit_lock:
+            rows = set(self._store.repository_templates)
+        for key, enabled in self._changes.repository_templates.items():
+            if enabled:
+                rows.add(key)
+            else:
+                rows.discard(key)
+        return rows
+
+    def extractions(self) -> dict[UUID, Extraction]:
+        with self._store.commit_lock:
+            extractions = dict(self._store.extractions)
+        return _overlay(extractions, self._changes.extractions, Extraction)
+
+    def field_values(self) -> dict[UUID, tuple[UUID, list[FieldValue]]]:
+        with self._store.commit_lock:
+            values = dict(self._store.field_values)
+        return _overlay(values, self._changes.field_values, tuple)
 
     def chunks(self, document_id: UUID) -> list[Chunk]:
         if document_id in self._changes.chunks:
@@ -391,10 +441,10 @@ class InMemoryOutboxRepository:
         self._store = store
         self._tables = tables
         self._changes = changes
-        self.held: set[tuple[UUID, int]] = set()
+        self.held: set[tuple[UUID, JobKind, int]] = set()
 
     def add(self, job: OutboxJob) -> None:
-        key = (job.document_id, job.enqueue_generation)
+        key = job.key
         if key in self._tables.outbox():
             raise ValueError("duplicate outbox job")
         if job.document_id not in self._tables.documents():
@@ -403,7 +453,7 @@ class InMemoryOutboxRepository:
 
     def list_unpublished(self, *, limit: int) -> list[OutboxJob]:
         jobs = [j for j in self._tables.outbox().values() if j.published_at is None]
-        jobs.sort(key=lambda j: (j.enqueue_generation, str(j.document_id)))
+        jobs.sort(key=lambda j: (j.enqueue_generation, str(j.document_id), j.kind.value))
         return jobs[:limit]
 
     def claim_unpublished(self, *, limit: int) -> list[OutboxJob]:
@@ -411,7 +461,7 @@ class InMemoryOutboxRepository:
         candidates = self.list_unpublished(limit=len(self._tables.outbox()))
         with self._store.commit_lock:
             for job in candidates:
-                key = (job.document_id, job.enqueue_generation)
+                key = job.key
                 if len(claimed) == limit:
                     break
                 if key in self._store.locked_outbox and key not in self.held:
@@ -422,7 +472,7 @@ class InMemoryOutboxRepository:
         return claimed
 
     def mark_published(self, job: ProcessingJob, published_at: datetime) -> None:
-        key = (job.document_id, job.enqueue_generation)
+        key = OutboxJob(job.document_id, job.enqueue_generation, kind=job.kind).key
         current = self._tables.outbox().get(key)
         if current is not None:
             self._changes.outbox[key] = replace(current, published_at=published_at)
@@ -465,7 +515,23 @@ class InMemoryChunkRepository:
             raise ValueError("every chunk must belong to the document")
         if len({chunk.seq for chunk in chunks}) != len(chunks):
             raise ValueError("duplicate chunk seq")
-        self._changes.chunks[document_id] = sorted(chunks, key=lambda c: c.seq)
+        if any(chunk.kind is not ChunkKind.TEXT for chunk in chunks):
+            raise ValueError("only text chunks are replaced")
+        fields = [c for c in self._tables.chunks(document_id) if c.kind is ChunkKind.FIELDS]
+        self._changes.chunks[document_id] = sorted([*fields, *chunks], key=lambda c: c.seq)
+
+    def replace_fields(self, document_id: UUID, chunk: Chunk | None) -> None:
+        if chunk is not None and (
+            chunk.document_id != document_id or chunk.kind is not ChunkKind.FIELDS
+        ):
+            raise ValueError("the chunk must be the document's fields chunk")
+        kept = [c for c in self._tables.chunks(document_id) if c.kind is ChunkKind.TEXT]
+        self._changes.chunks[document_id] = [chunk, *kept] if chunk is not None else kept
+
+    def delete_fields_of_template(self, template_id: UUID) -> None:
+        for document_id, extraction in self._tables.extractions().items():
+            if extraction.template_id == template_id:
+                self.replace_fields(document_id, None)
 
     def list_for_document(self, document_id: UUID) -> list[Chunk]:
         return self._tables.chunks(document_id)
@@ -559,6 +625,157 @@ class InMemoryContextRepository:
         return owned
 
 
+class InMemoryTemplateRepository:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
+        self._tables = tables
+        self._changes = changes
+        self.held_locks: list[threading.Lock] = []
+        self._locked: set[UUID] = set()
+
+    def get(self, template_id: UUID, *, for_update: bool = False) -> Template | None:
+        if for_update and template_id not in self._locked:
+            with self._store.commit_lock:
+                lock = self._store.template_locks.setdefault(template_id, threading.Lock())
+            lock.acquire()
+            self.held_locks.append(lock)
+            self._locked.add(template_id)
+        template = self._tables.templates().get(template_id)
+        return replace(template) if template else None
+
+    def get_many(self, template_ids: Collection[UUID]) -> dict[UUID, Template]:
+        templates = self._tables.templates()
+        return {i: replace(templates[i]) for i in template_ids if i in templates}
+
+    def add(self, template: Template) -> None:
+        templates = self._tables.templates()
+        if template.id in templates:
+            raise ValueError("duplicate template ID")
+        _ensure_template_name_free(template, templates)
+        self._changes.templates[template.id] = replace(template)
+
+    def update(self, template: Template) -> None:
+        _ensure_template_name_free(template, self._tables.templates())
+        self._changes.templates[template.id] = replace(template)
+
+    def list_global(self) -> list[Template]:
+        return _sorted(t for t in self._tables.templates().values() if t.is_global and t.active)
+
+    def list_available(self, repository_id: UUID) -> list[Template]:
+        enabled = self.enabled_ids(repository_id)
+        return _sorted(
+            t
+            for t in self._tables.templates().values()
+            if t.active and (t.repository_id == repository_id or (t.is_global and t.id in enabled))
+        )
+
+    def enabled_ids(self, repository_id: UUID) -> set[UUID]:
+        return {t for r, t in self._tables.repository_templates() if r == repository_id}
+
+    def enable(self, repository_id: UUID, template_id: UUID) -> None:
+        self._changes.repository_templates[(repository_id, template_id)] = True
+
+    def disable(self, repository_id: UUID, template_id: UUID) -> None:
+        self._changes.repository_templates[(repository_id, template_id)] = False
+
+    def clear_default(self, template_id: UUID, *, repository_id: UUID | None = None) -> None:
+        for repository in self._tables.repositories().values():
+            if repository.default_template_id != template_id:
+                continue
+            if repository_id is not None and repository.id != repository_id:
+                continue
+            self._changes.repositories[repository.id] = replace(
+                repository, default_template_id=None
+            )
+
+    def release_locks(self) -> None:
+        for lock in self.held_locks:
+            lock.release()
+        self.held_locks.clear()
+        self._locked.clear()
+
+
+def _sorted(templates: Iterable[Template]) -> list[Template]:
+    return [replace(t) for t in sorted(templates, key=lambda t: (t.name.lower(), str(t.id)))]
+
+
+def _ensure_template_name_free(template: Template, templates: dict[UUID, Template]) -> None:
+    if not template.active:
+        return
+    if any(
+        t.active
+        and t.id != template.id
+        and t.repository_id == template.repository_id
+        and t.name.lower() == template.name.lower()
+        for t in templates.values()
+    ):
+        raise TemplateNameTaken()
+
+
+class InMemoryExtractionRepository:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
+        self._tables = tables
+        self._changes = changes
+        self.held_locks: list[threading.Lock] = []
+        self._locked: set[UUID] = set()
+
+    def get(self, document_id: UUID, *, for_update: bool = False) -> Extraction | None:
+        if for_update and document_id not in self._locked:
+            with self._store.commit_lock:
+                lock = self._store.extraction_locks.setdefault(document_id, threading.Lock())
+            lock.acquire()
+            self.held_locks.append(lock)
+            self._locked.add(document_id)
+        extraction = self._tables.extractions().get(document_id)
+        return replace(extraction) if extraction else None
+
+    def save(self, extraction: Extraction) -> None:
+        if extraction.document_id not in self._tables.documents():
+            raise ValueError("unknown document")
+        if extraction.template_id not in self._tables.templates():
+            raise ValueError("unknown template")
+        self._changes.extractions[extraction.document_id] = replace(extraction)
+
+    def delete(self, document_id: UUID) -> None:
+        self._changes.extractions[document_id] = _DELETED
+        self._changes.field_values[document_id] = _DELETED
+
+    def list_lease_expired(self, started_before: datetime, *, limit: int) -> list[UUID]:
+        expired = [
+            e
+            for e in self._tables.extractions().values()
+            if e.status is ExtractionStatus.EXTRACTING
+            and e.started_at is not None
+            and e.started_at <= started_before
+        ]
+        expired.sort(key=lambda e: (e.started_at or started_before, str(e.document_id)))
+        return [e.document_id for e in expired[:limit]]
+
+    def values(self, document_id: UUID) -> list[FieldValue]:
+        row = self._tables.field_values().get(document_id)
+        return sorted(row[1], key=lambda v: v.key) if row else []
+
+    def replace_values(
+        self, document_id: UUID, template_id: UUID, values: Sequence[FieldValue]
+    ) -> None:
+        if len({v.key for v in values}) != len(values):
+            raise ValueError("duplicate field key")
+        self._changes.field_values[document_id] = (template_id, list(values))
+
+    def delete_values_of_fields(self, template_id: UUID, keys: Collection[str]) -> None:
+        for document_id, (row_template, values) in self._tables.field_values().items():
+            if row_template == template_id:
+                kept = [v for v in values if v.key not in keys]
+                self._changes.field_values[document_id] = (template_id, kept)
+
+    def release_locks(self) -> None:
+        for lock in self.held_locks:
+            lock.release()
+        self.held_locks.clear()
+        self._locked.clear()
+
+
 def _overlay[K, V](
     committed: dict[K, V], changes: dict[K, V | object], kind: type[V]
 ) -> dict[K, V]:
@@ -600,6 +817,8 @@ class InMemoryUnitOfWork:
         self._outbox = InMemoryOutboxRepository(store, tables, self._changes)
         self._chunks = InMemoryChunkRepository(store, tables, self._changes)
         self._contexts = InMemoryContextRepository(store, tables, self._changes)
+        self._templates = InMemoryTemplateRepository(store, tables, self._changes)
+        self._extractions = InMemoryExtractionRepository(store, tables, self._changes)
         self._transaction_id: str | None = None
 
     @property
@@ -629,6 +848,14 @@ class InMemoryUnitOfWork:
     @property
     def contexts(self) -> InMemoryContextRepository:
         return self._contexts
+
+    @property
+    def templates(self) -> InMemoryTemplateRepository:
+        return self._templates
+
+    @property
+    def extractions(self) -> InMemoryExtractionRepository:
+        return self._extractions
 
     def __enter__(self) -> Self:
         return self
@@ -703,6 +930,24 @@ class InMemoryUnitOfWork:
             self._store.context_documents = _overlay(
                 dict(self._store.context_documents), changes.context_documents, datetime
             )
+            templates = dict(self._store.templates)
+            for template in changes.templates.values():
+                _ensure_template_name_free(template, templates)
+                templates[template.id] = template
+            self._store.templates = templates
+            enabled = set(self._store.repository_templates)
+            for key, on in changes.repository_templates.items():
+                if on:
+                    enabled.add(key)
+                else:
+                    enabled.discard(key)
+            self._store.repository_templates = enabled
+            self._store.extractions = _overlay(
+                dict(self._store.extractions), changes.extractions, Extraction
+            )
+            self._store.field_values = _overlay(
+                dict(self._store.field_values), changes.field_values, tuple
+            )
 
     def _end(self, outcome: TransactionOutcome) -> None:
         """Discard pending writes, record the outcome and release the locks."""
@@ -719,6 +964,8 @@ class InMemoryUnitOfWork:
         self._documents.release_locks()
         self._outbox.release_locks()
         self._contexts.release_lock()
+        self._templates.release_locks()
+        self._extractions.release_locks()
 
 
 class InMemoryTransactionStatus:

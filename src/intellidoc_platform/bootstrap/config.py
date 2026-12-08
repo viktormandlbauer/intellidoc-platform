@@ -1,5 +1,6 @@
 """Configuration from environment variables only (CONTRIBUTING.md); documented in .env.example."""
 
+from datetime import timedelta
 from typing import Self
 
 from pydantic import Field, SecretStr, model_validator
@@ -20,8 +21,13 @@ from intellidoc_platform.application.answers import (
     AnswerLimits,
 )
 from intellidoc_platform.application.documents import DEFAULT_MAX_UPLOAD_BYTES
+from intellidoc_platform.application.extraction import ExtractionLimits
 from intellidoc_platform.application.search import DEFAULT_EMBEDDING_TIMEOUT_SECONDS
 from intellidoc_platform.domain.answers import PromptLimits
+from intellidoc_platform.domain.extraction import (
+    DEFAULT_EXTRACTION_MAX_TOKENS,
+    DEFAULT_TEXT_BUDGET,
+)
 from intellidoc_platform.domain.maps import MAP_MAX_PASSAGES
 from intellidoc_platform.domain.search import Ranking
 
@@ -123,6 +129,25 @@ class WorkerSettings(_QueueSettings, _EmbeddingSettings):
     embedding_batch_size: int = Field(default=16, ge=1, le=32)
     chunk_max_tokens: int = Field(default=512, ge=64, le=8192)
     chunk_tokenizer_path: str = "/opt/docling-models/bge-m3-tokenizer"
+
+    # Field extraction with the local model only (ADR-0019); without a URL, extractions fail
+    # with "no extraction model is configured".
+    answer_model_url: str | None = Field(
+        default=None, description="e.g. http://answer-model:8080/v1"
+    )
+    answer_model: str = "qwen3-4b-instruct-2507"
+    extraction_timeout_seconds: int = Field(default=300, ge=1)
+    extraction_text_budget: int = Field(default=DEFAULT_TEXT_BUDGET, ge=500, le=100_000)
+    extraction_max_tokens: int = Field(default=DEFAULT_EXTRACTION_MAX_TOKENS, ge=64, le=8192)
+
+    def extraction_limits(self) -> ExtractionLimits:
+        return ExtractionLimits(
+            timeout=timedelta(seconds=self.extraction_timeout_seconds),
+            lease_margin=timedelta(seconds=self.lease_margin_seconds),
+            max_recoveries=self.max_recoveries,
+            text_budget=self.extraction_text_budget,
+            max_tokens=self.extraction_max_tokens,
+        )
 
 
 class MigrationSettings(_ObjectStoreSettings):

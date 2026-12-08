@@ -24,12 +24,15 @@ from intellidoc_platform.domain.documents import (
     ProcessingJob,
     TextSearchConfig,
 )
+from intellidoc_platform.domain.extraction import Extraction, FieldValue, Template
 from intellidoc_platform.domain.maps import EmbeddedPassages, Layout
 from intellidoc_platform.domain.repositories import Member, Repository, Role
 from intellidoc_platform.domain.search import (
     NO_FILTER,
+    NO_OPTIONS,
     HitPage,
     Passage,
+    ResultOptions,
     SearchFilter,
     SearchQuery,
 )
@@ -241,17 +244,110 @@ class StatementTimedOut(Exception):
 
 
 class ChunkRepository(Protocol):
-    """The chunks of documents (ERD ``CHUNK``, ADR-0009)."""
+    """The chunks of documents (ERD ``CHUNK``, ADR-0009, ADR-0019)."""
 
     def replace(self, document_id: UUID, chunks: Sequence[Chunk]) -> None:
-        """Delete the document's chunks and insert ``chunks`` (REQ-ING-4).
+        """Delete the document's text chunks and insert ``chunks``, all text chunks (REQ-ING-4).
+        The ``fields`` chunk is kept.
 
         Raises ``StatementTimedOut`` if the statement limit of the unit of work is exceeded.
         """
         ...
 
+    def replace_fields(self, document_id: UUID, chunk: Chunk | None) -> None:
+        """Replace the document's ``fields`` chunk by ``chunk``, or delete it."""
+        ...
+
+    def delete_fields_of_template(self, template_id: UUID) -> None:
+        """Delete the ``fields`` chunks of the documents that have the template."""
+        ...
+
     def list_for_document(self, document_id: UUID) -> list[Chunk]:
-        """The document's chunks in ``seq`` order."""
+        """The document's chunks in ``seq`` order, the ``fields`` chunk (seq -1) first."""
+        ...
+
+
+class TemplateRepository(Protocol):
+    """Extraction templates and the global templates repositories enabled (ERD
+    ``EXTRACTION_TEMPLATE``, ``REPOSITORY_TEMPLATE``, ADR-0019)."""
+
+    def get(self, template_id: UUID, *, for_update: bool = False) -> Template | None:
+        """The template, active or not. With ``for_update`` it is locked until the unit of work
+        ends, which serializes its changes and the extractions that read it."""
+        ...
+
+    def get_many(self, template_ids: Collection[UUID]) -> dict[UUID, Template]:
+        """The templates with the given IDs, active or not; unknown IDs are left out."""
+        ...
+
+    def add(self, template: Template) -> None:
+        """Raises ``TemplateNameTaken`` if an active template of the same scope has the name."""
+        ...
+
+    def update(self, template: Template) -> None:
+        """Store all fields. Raises ``TemplateNameTaken`` like ``add``."""
+        ...
+
+    def list_global(self) -> list[Template]:
+        """The active global templates, by name (case-insensitive), then ID."""
+        ...
+
+    def list_available(self, repository_id: UUID) -> list[Template]:
+        """The repository's active templates and the active global templates it enabled, by
+        name (case-insensitive), then ID (REQ-EXT-3)."""
+        ...
+
+    def enabled_ids(self, repository_id: UUID) -> set[UUID]:
+        """The global templates the repository enabled, active or not."""
+        ...
+
+    def enable(self, repository_id: UUID, template_id: UUID) -> None:
+        """Enable a global template; does nothing if it is enabled."""
+        ...
+
+    def disable(self, repository_id: UUID, template_id: UUID) -> None:
+        """Disable a global template; does nothing if it is not enabled."""
+        ...
+
+    def clear_default(self, template_id: UUID, *, repository_id: UUID | None = None) -> None:
+        """Remove the template as the default of every repository, or of one."""
+        ...
+
+
+class ExtractionRepository(Protocol):
+    """Documents' templates, extraction state and values (ERD ``DOCUMENT_EXTRACTION``,
+    ``FIELD_VALUE``, ADR-0019)."""
+
+    def get(self, document_id: UUID, *, for_update: bool = False) -> Extraction | None:
+        """The document's extraction, if it has a template. With ``for_update`` it is locked
+        until the unit of work ends; claims and fenced writes hold this lock."""
+        ...
+
+    def save(self, extraction: Extraction) -> None:
+        """Insert or update the document's extraction."""
+        ...
+
+    def delete(self, document_id: UUID) -> None:
+        """Delete the extraction and all values of the document."""
+        ...
+
+    def list_lease_expired(self, started_before: datetime, *, limit: int) -> list[UUID]:
+        """Documents whose extraction is ``extracting`` and started at or before
+        ``started_before``, oldest first (recovery sweep)."""
+        ...
+
+    def values(self, document_id: UUID) -> list[FieldValue]:
+        """The document's values, by key."""
+        ...
+
+    def replace_values(
+        self, document_id: UUID, template_id: UUID, values: Sequence[FieldValue]
+    ) -> None:
+        """Replace all values of the document."""
+        ...
+
+    def delete_values_of_fields(self, template_id: UUID, keys: Collection[str]) -> None:
+        """Delete the values of the template's removed fields in all documents (REQ-EXT-2)."""
         ...
 
 
@@ -337,6 +433,12 @@ class UnitOfWork(Protocol):
 
     @property
     def contexts(self) -> ContextRepository: ...
+
+    @property
+    def templates(self) -> TemplateRepository: ...
+
+    @property
+    def extractions(self) -> ExtractionRepository: ...
 
     def __enter__(self) -> Self: ...
 
@@ -530,11 +632,14 @@ class SearchIndex(Protocol):
         query: SearchQuery,
         *,
         filters: SearchFilter = NO_FILTER,
+        options: ResultOptions = NO_OPTIONS,
         offset: int,
         limit: int,
     ) -> HitPage:
-        """One hit per document, ranked by its best chunk, the total number of hits and the
-        facets of the whole result list."""
+        """One hit per document, ranked by its best chunk or ordered by ``options.order``, the
+        total number of hits and the facets of the whole result list, with each hit's template
+        and extracted values. A query without text and positive term browses: every document
+        the filters let through, newest first (ADR-0019)."""
         ...
 
     def passages(
@@ -545,7 +650,8 @@ class SearchIndex(Protocol):
         filters: SearchFilter = NO_FILTER,
         limit: int,
     ) -> list[Passage]:
-        """The top ``limit`` fused chunks, not collapsed per document, best first."""
+        """The top ``limit`` fused text chunks, not collapsed per document, best first; the
+        ``fields`` chunk is never a passage (ADR-0019, rule 7)."""
         ...
 
     def embedded_passages(self, scope: RepositoryScope, *, limit: int) -> EmbeddedPassages:
@@ -599,5 +705,26 @@ class AnswerModel(Protocol):
         """The answer text, at most ``max_tokens`` tokens long, within ``timeout`` seconds.
 
         Raises ``AnswerModelFailed``; its message never contains the prompt or the answer.
+        """
+        ...
+
+
+class ExtractionModelFailed(Exception):
+    """The extraction model failed, sent no usable answer or did not answer in time; the
+    message never contains document text and is stored with the extraction."""
+
+
+class ExtractionModel(Protocol):
+    """The local language model that fills a template's fields (ADR-0019, rule 4).
+
+    Never an external provider: document text stays inside the deployment (REQ-EXT-6).
+    """
+
+    def extract(
+        self, prompt: Prompt, schema: dict[str, object], *, max_tokens: int, timeout: float
+    ) -> str:
+        """The model's answer, constrained to the JSON ``schema``, within ``timeout`` seconds.
+
+        Raises ``ExtractionModelFailed``.
         """
         ...

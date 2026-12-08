@@ -181,11 +181,12 @@ def test_positive_terms_skip_negated_ones_and_duplicates() -> None:
     assert positive_terms(node) == ["a", "b", "e"]
 
 
-def test_search_query_needs_text_or_a_positive_filter_term() -> None:
-    with pytest.raises(ValueError, match="text or a filter"):
-        SearchQuery(None)
-    with pytest.raises(ValueError, match="text or a filter"):
-        SearchQuery(None, search_filter=Not(Term("Entwurf")))
+def test_search_query_without_text_or_a_positive_filter_term_browses() -> None:
+    # Allowed only with field conditions; the use case checks that (REQ-SRCH-10).
+    assert SearchQuery(None).browse
+    assert SearchQuery(None, search_filter=Not(Term("Entwurf"))).browse
+    assert not SearchQuery(None, search_filter=Term("Entwurf")).browse
+    assert not SearchQuery("Entwurf").browse
     with pytest.raises(ValueError, match="vector"):
         SearchQuery(None, (1.0,), Term("a"))
 

@@ -19,6 +19,7 @@ from enum import Enum, auto
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from intellidoc_platform.application.extraction import queue_extraction
 from intellidoc_platform.application.ports import (
     Clock,
     DocumentParser,
@@ -263,7 +264,8 @@ class DocumentProcessor:
         return True
 
     def _index(self, document_id: UUID, attempt: int, chunks: list[Chunk], timeout: float) -> None:
-        """Replace the chunks and set ``indexed`` in one transaction (ADR-0009)."""
+        """Replace the text chunks, set ``indexed`` and queue the extraction of a document with a
+        template in one transaction (ADR-0009, ADR-0019)."""
         with self._unit_of_work() as uow:
             uow.limit_statements(timeout)
             document = _lock(uow, document_id)
@@ -272,6 +274,10 @@ class DocumentProcessor:
                 raise _Abandoned()
             uow.chunks.replace(document_id, chunks)
             uow.documents.update_processing(document)
+            # A document with a template is extracted again after every indexing (ADR-0019).
+            extraction = uow.extractions.get(document_id, for_update=True)
+            if extraction is not None:
+                queue_extraction(uow, extraction)
             uow.commit()
 
 

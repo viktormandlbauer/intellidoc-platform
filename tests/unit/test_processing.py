@@ -37,10 +37,13 @@ from intellidoc_platform.application.processing import (
     RecoverySweep,
 )
 from intellidoc_platform.domain.documents import (
+    FIELDS_CHUNK_SEQ,
     INTERRUPTED_MESSAGE,
     Chunk,
+    ChunkKind,
     Document,
     Embedding,
+    JobKind,
     OutboxJob,
     ParsedChunk,
     ProcessingJob,
@@ -49,6 +52,13 @@ from intellidoc_platform.domain.documents import (
     TextSearchConfig,
     original_key,
 )
+from intellidoc_platform.domain.extraction import (
+    Extraction,
+    ExtractionStatus,
+    Template,
+    template_field,
+)
+from intellidoc_platform.domain.fields import FieldType
 from intellidoc_platform.domain.repositories import Repository, RepositoryName
 from tests.helpers import add_users, make_user
 
@@ -276,6 +286,52 @@ def test_reprocessing_replaces_the_chunks(pipeline: Pipeline) -> None:
     stored = pipeline.store.chunks[document_id]
     assert {c.embedding_model for c in stored} == {HashingEmbedder.model}
     assert [c.embedding for c in stored] == [hash_vector(c.text) for c in stored]
+
+
+def test_indexing_queues_the_extraction_and_keeps_the_fields_chunk(pipeline: Pipeline) -> None:
+    """REQ-EXT-6, REQ-EXT-7: a document with a template is extracted after every indexing; the
+    fields chunk of an earlier extraction stays until the extraction replaces it."""
+    document_id = pipeline.upload()
+    now = pipeline.clock.now()
+    template = Template(
+        id=uuid4(),
+        repository_id=None,
+        name="Invoice",
+        description=None,
+        fields=(template_field("number", "Invoice number", FieldType.TEXT),),
+        created_at=now,
+        updated_at=now,
+    )
+    fields = Chunk(
+        uuid4(),
+        document_id,
+        FIELDS_CHUNK_SEQ,
+        1,
+        "Invoice number: RE-1",
+        (),
+        TextSearchConfig.SIMPLE,
+        kind=ChunkKind.FIELDS,
+    )
+    with pipeline.store.unit_of_work() as uow:
+        uow.templates.add(template)
+        uow.extractions.save(Extraction(document_id, template.id))
+        uow.chunks.replace_fields(document_id, fields)
+        uow.commit()
+
+    assert pipeline.processor.process(pipeline.deliver()) is ProcessingOutcome.INDEXED
+
+    extraction = pipeline.store.extractions[document_id]
+    assert extraction.status is ExtractionStatus.PENDING
+    assert extraction.enqueue_generation == 1
+    job = pipeline.deliver()
+    assert (job.document_id, job.kind, job.enqueue_generation) == (
+        document_id,
+        JobKind.EXTRACT,
+        1,
+    )
+    kinds = [c.kind for c in pipeline.store.chunks[document_id]]
+    assert kinds.count(ChunkKind.FIELDS) == 1
+    assert kinds.count(ChunkKind.TEXT) == len(pipeline.parser.chunks)
 
 
 @pytest.mark.parametrize("when", ["during extraction", "during chunking", "before indexing"])

@@ -1,9 +1,10 @@
 """Documents: upload (US-5), list, metadata and download (US-6), deactivate (US-9)."""
 
+from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -16,6 +17,7 @@ from intellidoc_platform.adapters.inbound.http.schemas import (
 )
 from intellidoc_platform.adapters.inbound.http.uploads import FILE_FIELD, receive_file
 from intellidoc_platform.application.documents import PDF_CONTENT_TYPE
+from intellidoc_platform.domain.extraction import DEFAULT_TEMPLATE, NO_TEMPLATE, TemplateChoice
 
 repository_documents = APIRouter(
     prefix="/repositories/{repository_id}/documents", tags=["documents"]
@@ -44,6 +46,29 @@ _UPLOAD_BODY = {
     }
 }
 
+_NO_TEMPLATE = "none"
+_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+
+TemplateParameter = Annotated[
+    str | None,
+    Query(
+        alias="template",
+        pattern=f"^({_NO_TEMPLATE}|{_UUID})$",
+        description=(
+            "Extraction template (REQ-EXT-5): the ID of a template available in the repository, "
+            "or `none`. Left out: the repository's default template, if it has one."
+        ),
+    ),
+]
+
+
+def template_choice(value: str | None) -> TemplateChoice:
+    if value is None:
+        return DEFAULT_TEMPLATE
+    if value == _NO_TEMPLATE:
+        return NO_TEMPLATE
+    return TemplateChoice(template_id=UUID(value))
+
 
 @repository_documents.post(
     "",
@@ -58,18 +83,22 @@ async def upload_document(
     services: Services,
     request: Request,
     response: Response,
+    template: TemplateParameter = None,
 ) -> DocumentResponse:
     """REQ-DOC-1..3. Creates a new document with status `pending` (REQ-DOC-8).
 
-    Returns 413 above the size limit, 415 if the file is not a PDF or needs a password, and 503
-    if the upload could not be completed (try again; a retry creates a new document).
+    Returns 413 above the size limit, 415 if the file is not a PDF or needs a password, 422 if
+    the template is not available in the repository, and 503 if the upload could not be
+    completed (try again; a retry creates a new document). With a template, its fields are
+    extracted once the document is indexed (REQ-EXT-6).
     """
+    choice = template_choice(template)
     documents = services.documents
     await run_in_threadpool(documents.ensure_can_upload, principal, repository_id)
     async with receive_file(
         request, max_bytes=documents.max_upload_bytes, temp_dir=services.upload_temp_dir
     ) as received:
-        view = await run_in_threadpool(documents.upload, principal, repository_id, received)
+        view = await run_in_threadpool(documents.upload, principal, repository_id, received, choice)
     response.headers["Location"] = request.url_for(
         "read_document", document_id=view.document.id
     ).path

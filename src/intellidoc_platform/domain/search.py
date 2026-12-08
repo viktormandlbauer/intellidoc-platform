@@ -13,6 +13,7 @@ from uuid import UUID
 
 from intellidoc_platform.domain.documents import Embedding
 from intellidoc_platform.domain.errors import InvalidValue
+from intellidoc_platform.domain.fields import FieldType, Value
 
 QUERY_MAX_LENGTH = 500
 TERM_MAX_LENGTH = 200
@@ -21,6 +22,10 @@ FILTER_MAX_DEPTH = 6
 EXCERPT_MAX_CHARS = 300
 NAME_FILTER_MAX_LENGTH = 255
 FILTER_IDS_MAX = 1000
+FIELD_CONDITIONS_MAX = 10
+FIELD_FACETS_MAX = 3
+FIELD_FACET_VALUES = 20
+ANY_OF_MAX = 50
 _ELLIPSIS = "…"
 
 
@@ -144,14 +149,18 @@ class SearchQuery:
     search_filter: Filter | None = None
 
     def __post_init__(self) -> None:
-        if self.text is None and not self.positive_terms:
-            raise ValueError("A search query needs a text or a filter with a positive term.")
         if self.text is None and self.vector is not None:
             raise ValueError("A query vector needs a query text.")
 
     @property
     def positive_terms(self) -> list[str]:
         return [] if self.search_filter is None else positive_terms(self.search_filter)
+
+    @property
+    def browse(self) -> bool:
+        """Neither text nor a positive term: all documents the filters let through, newest
+        first (REQ-SRCH-10, ADR-0019, rule 8)."""
+        return self.text is None and not self.positive_terms
 
     @property
     def anchor(self) -> str:
@@ -171,6 +180,97 @@ class MatchKind(StrEnum):
 
 
 ALL_MATCH_KINDS = frozenset(MatchKind)
+
+
+# --- Extracted fields (US-23, REQ-SRCH-10..13, ADR-0019) ---------------------------------------
+
+
+class FieldOperator(StrEnum):
+    EQUALS = "equals"
+    """Text and choice: case-insensitive; number and date: equal."""
+    CONTAINS = "contains"
+    """Text: case-insensitive substring."""
+    AT_LEAST = "at_least"
+    BELOW = "below"
+    ANY_OF = "any_of"
+    """Choice: one of the listed choices."""
+    HAS_VALUE = "has_value"
+
+
+OPERATORS: dict[FieldType, frozenset[FieldOperator]] = {
+    FieldType.TEXT: frozenset(
+        {FieldOperator.EQUALS, FieldOperator.CONTAINS, FieldOperator.HAS_VALUE}
+    ),
+    FieldType.NUMBER: frozenset(
+        {FieldOperator.EQUALS, FieldOperator.AT_LEAST, FieldOperator.BELOW, FieldOperator.HAS_VALUE}
+    ),
+    FieldType.DATE: frozenset(
+        {FieldOperator.EQUALS, FieldOperator.AT_LEAST, FieldOperator.BELOW, FieldOperator.HAS_VALUE}
+    ),
+    FieldType.CHOICE: frozenset(
+        {FieldOperator.EQUALS, FieldOperator.ANY_OF, FieldOperator.HAS_VALUE}
+    ),
+}
+"""The operators each field type supports (REQ-SRCH-10)."""
+
+
+@dataclass(frozen=True)
+class FieldRef:
+    """A field of a template, with its type."""
+
+    template_id: UUID
+    key: str
+    type: FieldType
+
+
+@dataclass(frozen=True)
+class FieldCondition:
+    """Holds for a document whose value of ``field`` satisfies ``operator`` with ``values``:
+    none for ``has_value``, one or more for ``any_of``, one otherwise. Values are converted to
+    the field's type by the caller."""
+
+    field: FieldRef
+    operator: FieldOperator
+    values: tuple[Value, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.operator not in OPERATORS[self.field.type]:
+            raise InvalidValue(
+                f"Operator '{self.operator}' does not apply to {self.field.type} fields."
+            )
+        if self.operator is FieldOperator.HAS_VALUE:
+            expected = len(self.values) == 0
+        elif self.operator is FieldOperator.ANY_OF:
+            expected = 1 <= len(self.values) <= ANY_OF_MAX
+        else:
+            expected = len(self.values) == 1
+        if not expected:
+            raise InvalidValue(f"Wrong number of values for operator '{self.operator}'.")
+
+
+@dataclass(frozen=True)
+class FieldOrder:
+    """Order hits by a field's value instead of relevance; empty values last (REQ-SRCH-12)."""
+
+    field: FieldRef
+    descending: bool = False
+
+
+@dataclass(frozen=True)
+class ResultOptions:
+    """What a result list shows beyond hits: field facets and the order (REQ-SRCH-11, -12)."""
+
+    facet_fields: tuple[FieldRef, ...] = ()
+    order: FieldOrder | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.facet_fields) > FIELD_FACETS_MAX:
+            raise InvalidValue(f"A search has at most {FIELD_FACETS_MAX} field facets.")
+        if any(f.type not in (FieldType.TEXT, FieldType.CHOICE) for f in self.facet_fields):
+            raise InvalidValue("Only text and choice fields are facets.")
+
+
+NO_OPTIONS = ResultOptions()
 
 
 @dataclass(frozen=True)
@@ -194,8 +294,14 @@ class SearchFilter:
     uploaded_before: datetime | None = None
     match: frozenset[MatchKind] = field(default=ALL_MATCH_KINDS)
     min_similarity: float | None = None
+    fields: tuple[FieldCondition, ...] = ()
+    """Field conditions, combined by AND (REQ-SRCH-10)."""
+    fields_match_nothing: bool = False
+    """A condition names a template the Principal cannot see (REQ-SRCH-10)."""
 
     def __post_init__(self) -> None:
+        if len(self.fields) > FIELD_CONDITIONS_MAX:
+            raise InvalidValue(f"A search has at most {FIELD_CONDITIONS_MAX} field conditions.")
         if not self.match:
             raise InvalidValue("A search needs at least one kind of match.")
         for ids in (self.document_ids, self.uploader_ids):
@@ -220,7 +326,11 @@ class SearchFilter:
     @property
     def matches_nothing(self) -> bool:
         """An empty ID list: the search has nothing to look at and the index is not queried."""
-        return self.document_ids == frozenset() or self.uploader_ids == frozenset()
+        return (
+            self.document_ids == frozenset()
+            or self.uploader_ids == frozenset()
+            or self.fields_match_nothing
+        )
 
     def min_similarity_above(self, configured: float) -> float:
         """The requested minimum similarity if it is stricter than ``configured``."""
@@ -277,6 +387,16 @@ class Ranking:
 
 
 @dataclass(frozen=True)
+class HitField:
+    """An extracted value of a hit's document, with its field's label (REQ-SRCH-13)."""
+
+    key: str
+    label: str
+    type: FieldType
+    value: Value
+
+
+@dataclass(frozen=True)
 class SearchHit:
     """One document of a result list, with page and excerpt of its best passage (REQ-SRCH-3)."""
 
@@ -291,6 +411,8 @@ class SearchHit:
     uploader_id: UUID
     uploader_username: str
     uploaded_at: datetime
+    template_name: str | None = None
+    fields: tuple[HitField, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -303,12 +425,30 @@ class FacetValue:
 
 
 @dataclass(frozen=True)
+class FieldFacetValue:
+    value: str
+    count: int
+
+
+@dataclass(frozen=True)
+class FieldFacet:
+    """Hits per value of a field, at most ``FIELD_FACET_VALUES`` by descending count, then
+    value; ``missing``: hits without a value (REQ-SRCH-11)."""
+
+    field: FieldRef
+    values: list[FieldFacetValue]
+    missing: int
+
+
+@dataclass(frozen=True)
 class Facets:
     """Hits of the whole filtered result list per repository and per uploader, each ordered by
-    descending count, then name (case-insensitive), then ID."""
+    descending count, then name (case-insensitive), then ID; and per value of requested
+    fields."""
 
     repositories: list[FacetValue] = field(default_factory=list)
     uploaders: list[FacetValue] = field(default_factory=list)
+    fields: list[FieldFacet] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

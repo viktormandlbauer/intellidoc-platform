@@ -198,7 +198,7 @@ sequenceDiagram
             W->>E: Embed passages (remaining time as timeout)
             E-->>W: Vectors
             W->>PG: Fenced: step index
-            W->>PG: One transaction: lock document, check active and attempt n,<br/>delete old chunks, insert new chunks, set indexed
+            W->>PG: One transaction: lock document, check active and attempt n,<br/>delete old text chunks, insert new chunks, set indexed,<br/>with a template: extraction pending, generation + 1, outbox row (extract)
             W->>MQ: Ack
         end
     end
@@ -371,4 +371,42 @@ sequenceDiagram
         end
     end
     Note over API,PG: Original and metadata stay in storage (AC-9.4).<br/>The next listing, download and search exclude the document.<br/>A worker processing it writes nothing at its next step boundary or in the indexing transaction.
+```
+
+## 11. Extracting template fields
+
+[ADR-0019](../docs/adr/0019-extract-template-fields-with-the-local-model-after-indexing.md), REQ-EXT-6, REQ-EXT-9.
+The extraction job is delivered by the outbox relay of §4 like a processing job, with kind `extract`.
+Here "fenced" means conditional on extraction status `extracting` and the claimed extraction attempt.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MQ as RabbitMQ
+    participant W as Worker: field extractor
+    participant M as Local answer model
+    participant E as Embedding service
+    participant PG as PostgreSQL
+
+    MQ->>W: Job(extract, document_id, enqueue_generation), prefetch 1
+    W->>PG: Claim if extraction pending, generation current,<br/>document indexed and active, repository active:<br/>extracting, attempt + 1, started_at
+    alt no row updated
+        W->>MQ: Ack, drop
+    else claimed with attempt n
+        W->>PG: Read template and the document's text chunks in order
+        W->>W: Prompt: fields with labels, types, instructions;<br/>chunks with page markers up to the character budget
+        W->>M: Chat completion, response_format = JSON schema of the template<br/>(remaining time as timeout)
+        alt timeout, error or unparsable response
+            W->>PG: Fenced: failed, error message
+            W->>MQ: Ack
+        else values returned
+            M-->>W: {key: {value, page}}
+            W->>W: Convert each value to its field type,<br/>empty if it does not fit, page only if sent
+            W->>E: Embed fields chunk ("label: value" lines)
+            E-->>W: Vector, or none if unavailable
+            W->>PG: One transaction: lock extraction row, check attempt n and document active,<br/>replace values that are not manual, replace fields chunk,<br/>extracted, template version
+            W->>MQ: Ack
+        end
+    end
+    Note over W,PG: Expired lease → recovery sweep requeues with the next generation or fails after repeated interruptions.<br/>Dead-lettered job of the current generation → failed with "the job could not be delivered".
 ```

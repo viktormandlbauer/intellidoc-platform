@@ -1,5 +1,14 @@
-import { useQuery } from '@tanstack/react-query'
-import { api, unwrap, type DocumentInfo, type ProcessingStatus } from './client'
+import { useQueries, useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
+import {
+  api,
+  unwrap,
+  type DocumentInfo,
+  type ExtractionStatus,
+  type ProcessingStatus,
+  type Repository,
+  type Template,
+} from './client'
 
 /** Largest page size the API allows for lists. */
 export const MAX_PAGE_SIZE = 200
@@ -13,6 +22,9 @@ export const queryKeys = {
   users: (page: number) => ['users', page] as const,
   contexts: ['contexts'] as const,
   context: (id: string) => ['contexts', id] as const,
+  templates: ['templates'] as const,
+  repositoryTemplates: (repositoryId: string) => ['repositories', repositoryId, 'templates'] as const,
+  extraction: (documentId: string) => ['documents', documentId, 'extraction'] as const,
 }
 
 /** The repositories the user has a role in; every repository for a Global Admin. */
@@ -81,5 +93,73 @@ export function useContextDetails(contextId: string | null) {
           params: { path: { context_id: contextId! } },
         }),
       ),
+  })
+}
+
+/** The active global templates, for every user (REQ-EXT-3). */
+export function useGlobalTemplates() {
+  return useQuery({
+    queryKey: queryKeys.templates,
+    queryFn: async () => unwrap(await api.GET('/api/v1/templates')).items,
+  })
+}
+
+/** The templates a repository offers, its default and the enabled global ones (REQ-EXT-3). */
+export function useRepositoryTemplates(repositoryId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.repositoryTemplates(repositoryId ?? ''),
+    enabled: repositoryId !== undefined,
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/repositories/{repository_id}/templates', {
+          params: { path: { repository_id: repositoryId! } },
+        }),
+      ),
+  })
+}
+
+/** Every template the user can search by: global ones and those of their repositories, by name. */
+export function useSearchableTemplates(repositories: readonly Repository[]): Template[] {
+  const global = useGlobalTemplates()
+  const perRepository = useQueries({
+    queries: repositories.map((repository) => ({
+      queryKey: queryKeys.repositoryTemplates(repository.id),
+      queryFn: async () =>
+        unwrap(
+          await api.GET('/api/v1/repositories/{repository_id}/templates', {
+            params: { path: { repository_id: repository.id } },
+          }),
+        ),
+    })),
+  })
+  const lists = [global.data ?? [], ...perRepository.map((result) => result.data?.items ?? [])]
+  const key = lists.map((list) => list.map((t) => `${t.id}:${t.version}`).join(',')).join('|')
+  return useMemo(() => {
+    const byId = new Map<string, Template>()
+    for (const template of lists.flat()) byId.set(template.id, template)
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name))
+    // `key` changes exactly when one of the lists does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+}
+
+const UNFINISHED_EXTRACTION: ReadonlySet<ExtractionStatus> = new Set(['pending', 'extracting'])
+
+/** A document's template, extraction status and values (REQ-EXT-8); polls while extracting. */
+export function useDocumentFields(documentId: string, documentStatus: ProcessingStatus | undefined) {
+  return useQuery({
+    queryKey: queryKeys.extraction(documentId),
+    queryFn: async () =>
+      unwrap(
+        await api.GET('/api/v1/documents/{document_id}/extraction', {
+          params: { path: { document_id: documentId } },
+        }),
+      ),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status
+      // A pending extraction of a document that is not indexed yet waits for processing.
+      const waiting = status === 'pending' && documentStatus !== undefined && isProcessing(documentStatus)
+      return status != null && UNFINISHED_EXTRACTION.has(status) && !waiting ? STATUS_POLL_MS : false
+    },
   })
 }

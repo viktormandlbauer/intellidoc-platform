@@ -826,7 +826,37 @@ Requested in the session as "a construction kit": stack AND and OR to narrow a s
 | NOT-only filters | Accepted together with a query; rejected (422) without one | A filter of only negated terms has nothing to look documents up by |
 | Builder interaction | Results update when the user presses Search, not on every edit; the builder state is kept while it is closed but not in the URL | Live results would cost a search (and an embedding) per keystroke; a shareable URL was not asked for |
 
-## 20. Lessons learned [Team]
+## 20. Data extraction with templates (US-20..23, ADR-0019)
+
+Requested in the session: data extraction based on templates managed globally and per repository, e.g. the common fields of an invoice, attached to the document and used to improve search.
+The user chose global and repository templates, a template at upload with a repository default, the local model with a JSON schema, and typed filters, facets, fields in ranking and hits, and sorting.
+Generated with Claude Code (Opus 5.5).
+
+- **Specification:** US-20..23, REQ-EXT-1..9, REQ-SRCH-10..13 and NFR-10 in `requirements.md`, ADR-0019, the ERD and sequence §11; committed before the code.
+- **Domain:** `domain/extraction.py` (templates with versioned changes, value conversion, prompt and JSON schema, response parsing, extraction state with generation and attempt fencing) and `domain/fields.py`; field conditions, facets and order in `domain/search.py`; job kinds and chunk kinds in `domain/documents.py`.
+- **Persistence:** migration v0007 with `extraction_templates`, `repository_templates`, `document_extractions` and `field_values`, `repositories.default_template_id`, the job kind in the outbox key and the chunk kind; PostgreSQL and in-memory adapters.
+- **Worker:** `FieldExtractor` runs `extract` jobs after indexing with the local model only, stores the values and a `fields` chunk; a recovery sweep and the dead-letter path follow ADR-0007.
+- **Search:** field conditions as `EXISTS` inside the permission predicate, a browse sub-query for a search by fields only, field facets, order by field with empty values last, and the values on every hit; passages for answers and the map use text chunks only.
+- **API:** `/templates`, `/repositories/{id}/templates`, `/repositories/{id}/default-template`, `/documents/{id}/extraction` with template, restart and values, the upload's `template` query parameter, and `fields`, `field_facets` and `order` on `POST /search`.
+- **Web client:** a Templates page, a Templates tab in the repository with default and enabled global templates, a template choice at upload, the extracted values with correction on the document page, and a Fields panel on the search page with conditions, facets and order; values are shown on the hits.
+- **Checks:** ruff, mypy, import-linter, all unit tests and the contract tests on both adapters with PostgreSQL passed locally; the web client's typecheck, oxlint, vitest and build passed.
+  The screens were tried in the browser against the full Compose stack with the local answer model (`qwen3-4b-instruct-2507`): three generated invoices (German and English) were uploaded with the repository default, extracted in about 9 seconds each with correct numbers, totals and dates, and found by field conditions, facets and order; a manual value survived extracting again.
+  The vendor was once extracted with its address; the integration tests were not run.
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Model | The local answer model with `response_format: json_schema`, temperature 0, the first 10,000 characters | Quality on scanned or long invoices is not measured; NFR-10 needs an evaluation set |
+| Removed fields | Values and `fields` chunks are deleted at once; documents are marked outdated but not extracted again | A change never starts extraction by itself; an admin must restart documents |
+| Field search scope | One template per search in the web client; the API accepts conditions on several | Simpler UI; cross-template searches need the API |
+| Facets | The first three text or choice fields of the chosen template | No choice of which fields are counted |
+| Search by fields only | Allowed only with a field condition, newest documents first, at most 1,000 | Larger result sets are cut off like the other sub-queries |
+
+### 20.1 [Team assessment]
+
+- Is the local model good enough for our invoices, or do we need a key-value model (ADR-0019, considered options)?
+- Who maintains the global templates in the demo?
+
+## 21. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

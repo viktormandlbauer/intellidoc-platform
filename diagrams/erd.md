@@ -1,6 +1,6 @@
 # Core data model
 
-This draft ERD covers users and their API keys, repository access, document metadata, processing jobs, the search index, saved contexts, and system settings.
+This draft ERD covers users and their API keys, repository access, document metadata, processing jobs, the search index, saved contexts, extraction templates and values, and system settings.
 The search schema and its query are decided in [ADR-0009](../docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md); where this diagram and the ADR differ, the ADR applies.
 
 ```mermaid
@@ -16,6 +16,13 @@ erDiagram
     USER ||--o{ CONTEXT : owns
     CONTEXT ||--o{ CONTEXT_DOCUMENT : selects
     DOCUMENT ||--o{ CONTEXT_DOCUMENT : "is selected in"
+    REPOSITORY |o--o{ EXTRACTION_TEMPLATE : "owns (none: global)"
+    REPOSITORY ||--o{ REPOSITORY_TEMPLATE : enables
+    EXTRACTION_TEMPLATE ||--o{ REPOSITORY_TEMPLATE : "is enabled in"
+    EXTRACTION_TEMPLATE |o--o{ REPOSITORY : "is default of"
+    DOCUMENT ||--o| DOCUMENT_EXTRACTION : "is extracted with"
+    EXTRACTION_TEMPLATE ||--o{ DOCUMENT_EXTRACTION : "is used by"
+    DOCUMENT ||--o{ FIELD_VALUE : has
 
     USER {
         id id PK
@@ -39,6 +46,7 @@ erDiagram
         id id PK
         string name
         boolean active
+        id default_template_id FK "Optional"
     }
 
     REPOSITORY_MEMBERSHIP {
@@ -67,6 +75,7 @@ erDiagram
 
     OUTBOX_JOB {
         id document_id PK, FK
+        string kind PK "process or extract"
         integer enqueue_generation PK
         timestamp published_at "Optional until confirmed"
     }
@@ -83,6 +92,49 @@ erDiagram
         tsvector tsv_simple "Built with simple, keeps identifiers"
         vector embedding "vector(1024), BAAI/bge-m3 (ADR-0014); empty before reprocessing"
         string embedding_model "Set together with embedding"
+        string kind "text, or fields for the extracted values (seq -1)"
+    }
+
+    EXTRACTION_TEMPLATE {
+        id id PK
+        id repository_id FK "Optional; empty for a global template"
+        string name
+        string description "Optional"
+        jsonb fields "key, label, type, choices, instruction"
+        integer version
+        boolean active
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    REPOSITORY_TEMPLATE {
+        id repository_id PK, FK
+        id template_id PK, FK "Global template"
+    }
+
+    DOCUMENT_EXTRACTION {
+        id document_id PK, FK
+        id template_id FK
+        integer template_version "Optional; of the last extraction"
+        string status "pending, extracting, extracted, failed"
+        integer enqueue_generation
+        integer attempt
+        integer recovery_count
+        timestamp started_at "Optional"
+        string error_message "Optional"
+        timestamp extracted_at "Optional"
+    }
+
+    FIELD_VALUE {
+        id document_id PK, FK
+        string field_key PK
+        id template_id FK
+        string field_type
+        string value_text "Optional"
+        numeric value_number "Optional"
+        date value_date "Optional"
+        integer page "Optional"
+        boolean manual
     }
 
     CONTEXT {
@@ -121,5 +173,8 @@ erDiagram
 - Indexes on `CHUNK`: GIN on `tsv` and on `tsv_simple`, GIN `pg_trgm` on `text`, HNSW (cosine) on `embedding`, and a unique B-tree on `document_id, seq`. Every search sub-query joins `CHUNK → DOCUMENT → REPOSITORY` and filters on the repository scope, active document, status `indexed`, and active repository. The vector sub-query uses only chunks whose `embedding_model` is the configured model.
 - `embedding` and `embedding_model` are both set or both empty. Chunks indexed before the embedding model was added (phase 4a) have neither; their documents are found only lexically until they are reprocessed ([ADR-0014](../docs/adr/0014-use-bge-m3-as-embedding-model.md)).
 - A context belongs to one user and holds at most 100 documents, each once, from any repositories. It stores only document IDs: whether a selected document is shown or used for an answer is decided on every request from the owner's current roles and the document's and repository's state ([ADR-0017](../docs/adr/0017-answer-questions-about-saved-contexts-through-filtered-search.md)). Deleting a context deletes its rows; documents are never deleted, so `CONTEXT_DOCUMENT` keeps its foreign key to them.
+- Extraction templates are global (no repository) or belong to one repository; names of active templates are unique case-insensitively per repository and among the global ones. A field's key and type never change; every other change increases the version. `REPOSITORY_TEMPLATE` lists the global templates a repository has enabled; a repository's default template is one of its own active templates or an enabled active global one ([ADR-0019](../docs/adr/0019-extract-template-fields-with-the-local-model-after-indexing.md)).
+- A document has a `DOCUMENT_EXTRACTION` row exactly when it has a template. Its enqueue generation and attempt work like the document's for processing, for outbox rows of kind `extract`. Each `FIELD_VALUE` row holds exactly one typed value; a successful extraction replaces the rows that are not `manual`. B-tree indexes on `(template_id, field_key, value_text)`, `(template_id, field_key, value_number)` and `(template_id, field_key, value_date)` serve field conditions, order and facets.
+- A document has at most one chunk of kind `fields`, with `seq` −1; processing replaces only the chunks of kind `text`. Answers and the passage map use only chunks of kind `text`.
 
 See the [requirements](../docs/requirements.md), [authentication ADR](../docs/adr/0004-authenticate-with-signed-jwt-and-per-request-user-check.md), and [upload ADR](../docs/adr/0012-validate-uploads-before-storing-original-and-metadata.md).
