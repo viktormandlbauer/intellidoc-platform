@@ -1,13 +1,15 @@
-"""Use cases of US-7 and US-8: permission-filtered hybrid search (ADR-0005, ADR-0009).
+"""Use cases of US-7, US-8 and US-17: permission-filtered hybrid search (ADR-0005, ADR-0009,
+ADR-0017).
 
 The scope comes only from the access policy, computed from the repositories read in the same
-request without a cache. The query is embedded with a short timeout; without a vector the index
-runs only its lexical and exact-term sub-queries and the result is marked ``semantic = False``.
+request without a cache; a ``SearchFilter`` can only narrow it. The query is embedded with a
+short timeout, and only if the filter asks for semantic matching; without a vector the index runs
+only its lexical and exact-term sub-queries and the result is marked ``semantic = False``.
 """
 
 import logging
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from intellidoc_platform.application.ports import (
@@ -18,7 +20,16 @@ from intellidoc_platform.application.ports import (
 )
 from intellidoc_platform.domain.access import RepositoryScope, repository_scope
 from intellidoc_platform.domain.errors import DomainError, ServiceUnavailable
-from intellidoc_platform.domain.search import Passage, SearchHit, SearchQuery, search_text
+from intellidoc_platform.domain.search import (
+    NO_FILTER,
+    Facets,
+    MatchKind,
+    Passage,
+    SearchFilter,
+    SearchHit,
+    SearchQuery,
+    search_text,
+)
 from intellidoc_platform.domain.users import Principal
 
 logger = logging.getLogger(__name__)
@@ -42,13 +53,36 @@ class SearchResult:
     offset: int
     limit: int
     semantic: bool
-    """Whether the vector sub-query ran; ``False`` if the query could not be embedded."""
+    """``False`` if semantic matching was asked for but the query could not be embedded."""
+    facets: Facets = field(default_factory=Facets)
 
 
 @dataclass(frozen=True)
 class PassageResult:
     passages: list[Passage]
     semantic: bool
+
+
+def read_scope(
+    unit_of_work: UnitOfWorkFactory, principal: Principal, repository_ids: Collection[UUID] | None
+) -> RepositoryScope | None:
+    """Read the accessible repositories on every request, without a cache (ADR-0005).
+
+    ``None`` if the Principal may search no repository; ``NotFound`` for a requested repository
+    without a role; ``ScopeUnavailable`` for any other error, so nothing is searched.
+    """
+    try:
+        with unit_of_work() as uow:
+            accessible = uow.repositories.accessible_ids(
+                principal.user_id, all_active=principal.is_global_admin
+            )
+    except DomainError:
+        raise
+    except Exception as error:
+        # Fail closed for any error: the index is never queried without a scope.
+        logger.warning("Search scope lookup failed: %s", type(error).__name__)
+        raise ScopeUnavailable() from None
+    return repository_scope(accessible, repository_ids)
 
 
 class DocumentSearch:
@@ -71,26 +105,30 @@ class DocumentSearch:
         query: str,
         repository_ids: Collection[UUID] | None = None,
         *,
+        filters: SearchFilter = NO_FILTER,
         offset: int,
         limit: int,
     ) -> SearchResult:
-        """Hits of all repositories the Principal may search, or of the requested ones.
+        """Hits of all repositories the Principal may search, or of the requested ones, that
+        satisfy ``filters``.
 
-        REQ-SRCH-1..4, REQ-ACL-5, REQ-ACL-6. A requested repository without a role gives
-        ``NotFound``; an empty scope gives an empty result without querying the index.
+        REQ-SRCH-1..4, REQ-SRCH-6..8, REQ-ACL-5, REQ-ACL-6. A requested repository without a
+        role gives ``NotFound``; an empty scope or a filter that matches nothing gives an empty
+        result without querying the index.
         """
         text = search_text(query)
         scope = self._scope(principal, repository_ids)
-        if scope is None:
+        if scope is None or filters.matches_nothing:
             return SearchResult(hits=[], total=0, offset=offset, limit=limit, semantic=True)
-        search_query = self._embed(text)
-        page = self._index.search(scope, search_query, offset=offset, limit=limit)
+        search_query, semantic = self._query(text, filters)
+        page = self._index.search(scope, search_query, filters=filters, offset=offset, limit=limit)
         return SearchResult(
             hits=page.hits,
             total=page.total,
             offset=offset,
             limit=limit,
-            semantic=search_query.vector is not None,
+            semantic=semantic,
+            facets=page.facets,
         )
 
     def passages(
@@ -99,37 +137,33 @@ class DocumentSearch:
         query: str,
         repository_ids: Collection[UUID] | None = None,
         *,
+        filters: SearchFilter = NO_FILTER,
         limit: int,
     ) -> PassageResult:
-        """The top passages for a question, with the same scope rules as ``search``.
+        """The top passages for a question, with the same scope and filter rules as ``search``.
 
-        For generated answers (ADR-0010), which decide relevance from the exact-term flag and
-        the cosine similarity of each passage.
+        For generated answers (ADR-0010, ADR-0017), which decide relevance from the exact-term
+        flag and the cosine similarity of each passage.
         """
         text = search_text(query)
         scope = self._scope(principal, repository_ids)
-        if scope is None:
+        if scope is None or filters.matches_nothing:
             return PassageResult(passages=[], semantic=True)
-        search_query = self._embed(text)
-        passages = self._index.passages(scope, search_query, limit=limit)
-        return PassageResult(passages=passages, semantic=search_query.vector is not None)
+        search_query, semantic = self._query(text, filters)
+        passages = self._index.passages(scope, search_query, filters=filters, limit=limit)
+        return PassageResult(passages=passages, semantic=semantic)
 
     def _scope(
         self, principal: Principal, repository_ids: Collection[UUID] | None
     ) -> RepositoryScope | None:
-        """Read the accessible repositories on every request, without a cache (ADR-0005)."""
-        try:
-            with self._unit_of_work() as uow:
-                accessible = uow.repositories.accessible_ids(
-                    principal.user_id, all_active=principal.is_global_admin
-                )
-        except DomainError:
-            raise
-        except Exception as error:
-            # Fail closed for any error: the index is never queried without a scope.
-            logger.warning("Search scope lookup failed: %s", type(error).__name__)
-            raise ScopeUnavailable() from None
-        return repository_scope(accessible, repository_ids)
+        return read_scope(self._unit_of_work, principal, repository_ids)
+
+    def _query(self, text: str, filters: SearchFilter) -> tuple[SearchQuery, bool]:
+        """The query, embedded if semantic matching is asked for, and whether that succeeded."""
+        if MatchKind.SEMANTIC not in filters.match:
+            return SearchQuery(text), True
+        query = self._embed(text)
+        return query, query.vector is not None
 
     def _embed(self, text: str) -> SearchQuery:
         try:

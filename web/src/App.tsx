@@ -5,6 +5,7 @@ import { useAuth } from './auth/useAuth'
 import { Layout } from './components/Layout'
 import { FindPage } from './pages/FindPage'
 import { LoginPage } from './pages/LoginPage'
+import { MapPage } from './pages/MapPage'
 import { RepositoriesPage } from './pages/RepositoriesPage'
 import { RepositoryPage } from './pages/RepositoryPage'
 import { UsersPage } from './pages/UsersPage'
@@ -41,6 +42,7 @@ export function App() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<FindPage />} />
+        <Route path="map" element={<MapPage />} />
         <Route path="repositories" element={<RepositoriesPage />} />
         <Route path="repositories/:repositoryId" element={<RepositoryPage />} />
         <Route

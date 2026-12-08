@@ -1,0 +1,4 @@
+.nearest:hover,
+.nearest:focus-visible {
+  background: var(--mantine-color-default-hover);
+}

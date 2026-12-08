@@ -4,7 +4,11 @@ from fastapi import APIRouter
 
 from intellidoc_platform.adapters.inbound.http.dependencies import CurrentPrincipal, Services
 from intellidoc_platform.adapters.inbound.http.errors import error_responses
-from intellidoc_platform.adapters.inbound.http.schemas import AnswerRequest, AnswerResponse
+from intellidoc_platform.adapters.inbound.http.schemas import (
+    AnswerRequest,
+    AnswerResponse,
+    search_filter,
+)
 
 router = APIRouter(prefix="/answers", tags=["answers"])
 
@@ -24,11 +28,13 @@ def answer(body: AnswerRequest, principal: CurrentPrincipal, services: Services)
     contains the question's exact terms or is semantically close enough to it. Without such a
     passage, or without any repository to search, the response says that no answer is available
     (`answered` false) and no answer is generated (REQ-ANS-4). A listed repository without a role
-    returns 404.
+    returns 404. `filters` narrows the passages as in `/search`.
 
     503 if the answer provider cannot be determined, the answer model is unavailable or does not
     answer in time, or too many answers are being generated at once. Generating an answer can
     take up to a minute with the local model on CPU.
     """
-    result = services.answers.answer(principal, body.question, body.repository_ids)
+    result = services.answers.answer(
+        principal, body.question, body.repository_ids, filters=search_filter(body.filters)
+    )
     return AnswerResponse.from_result(result)

@@ -4,7 +4,11 @@ from fastapi import APIRouter
 
 from intellidoc_platform.adapters.inbound.http.dependencies import CurrentPrincipal, Services
 from intellidoc_platform.adapters.inbound.http.errors import error_responses
-from intellidoc_platform.adapters.inbound.http.schemas import SearchRequest, SearchResponse
+from intellidoc_platform.adapters.inbound.http.schemas import (
+    SearchRequest,
+    SearchResponse,
+    search_filter,
+)
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -20,7 +24,9 @@ def search(body: SearchRequest, principal: CurrentPrincipal, services: Services)
     Searches only active, indexed documents in active repositories in which the Principal
     currently holds a role (Global Admin: all active repositories), read on every request
     (REQ-ACL-5, REQ-ACL-6). Returns one hit per document with the page and an excerpt of its best
-    passage, ordered by relevance. A listed repository without a role returns 404; if the
+    passage, ordered by relevance, and the number of hits per repository and per uploader
+    (facets). `filters` narrows hits, total and facets by document, uploader, name, upload time
+    and kind of match (REQ-SRCH-6..8). A listed repository without a role returns 404; if the
     repositories cannot be read, 503 and nothing is searched. If the embedding service does not
     answer in time, the search runs on keywords and exact terms only and `semantic` is false.
 
@@ -30,6 +36,7 @@ def search(body: SearchRequest, principal: CurrentPrincipal, services: Services)
         principal,
         body.query,
         body.repository_ids,
+        filters=search_filter(body.filters),
         offset=body.offset,
         limit=body.limit,
     )

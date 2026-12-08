@@ -30,6 +30,8 @@ dependencies = [
     # Direct dependencies of Docling's models, listed only to take them from the CPU index below.
     "torch>=2.15.0",
     "torchvision>=0.29.2",
+    # 2D layout of the passage map (ADR-0018); brings numba and pynndescent.
+    "umap-learn>=0.5.7",
     "uvicorn[standard]>=0.55.0",
 ]
 
@@ -103,6 +105,11 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 # pypdfium2 ships no type information; it is used in one small adapter only.
 module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# umap-learn ships no type information; it is used in the passage map adapter only (ADR-0018).
+module = ["umap", "umap.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
@@ -180,5 +187,7 @@ forbidden_modules = [
     "starlette",
     "torch",
     "transformers",
+    "umap",
+    "numba",
     "uvicorn",
 ]

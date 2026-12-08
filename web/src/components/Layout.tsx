@@ -1,6 +1,6 @@
 import { AppShell, Badge, Burger, Group, NavLink, Text, Title } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
-import { IconFolders, IconLogout, IconSearch, IconUsers } from '@tabler/icons-react'
+import { IconChartDots3, IconFolders, IconLogout, IconSearch, IconUsers } from '@tabler/icons-react'
 import { Link, Outlet, useLocation } from 'react-router'
 import { useAuth, useCurrentUser } from '../auth/useAuth'
 
@@ -12,6 +12,7 @@ export function Layout() {
 
   const links = [
     { to: '/', label: 'Search and ask', icon: IconSearch, active: location.pathname === '/' },
+    { to: '/map', label: 'Passage map', icon: IconChartDots3, active: location.pathname === '/map' },
     {
       to: '/repositories',
       label: 'Repositories',

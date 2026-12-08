@@ -1,11 +1,13 @@
-"""Search queries, hits and passages (US-7, REQ-SRCH-1..4, ADR-0009).
+"""Search queries, filters, hits and passages (US-7, US-17, REQ-SRCH-1..8, ADR-0009, ADR-0017).
 
 The ranking itself happens in the ``SearchIndex`` adapter; this module holds what every adapter
-shares: the query, the result types, the ranking parameters and the excerpt of a hit.
+shares: the query, the filter, the result types, the ranking parameters and the excerpt of a hit.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
 from uuid import UUID
 
 from intellidoc_platform.domain.documents import Embedding
@@ -13,6 +15,8 @@ from intellidoc_platform.domain.errors import InvalidValue
 
 QUERY_MAX_LENGTH = 500
 EXCERPT_MAX_CHARS = 300
+NAME_FILTER_MAX_LENGTH = 255
+FILTER_IDS_MAX = 1000
 _ELLIPSIS = "…"
 
 
@@ -33,6 +37,87 @@ class SearchQuery:
 
     text: str
     vector: Embedding | None = None
+
+
+class MatchKind(StrEnum):
+    """The sub-queries of the hybrid search (ADR-0009) a search may run (REQ-SRCH-7)."""
+
+    KEYWORD = "keyword"
+    """Full-text match in the chunk's language configuration."""
+    EXACT = "exact"
+    """The query as a phrase of the ``simple`` configuration, or a trigram match."""
+    SEMANTIC = "semantic"
+    """Cosine similarity of the query's embedding to the chunk's."""
+
+
+ALL_MATCH_KINDS = frozenset(MatchKind)
+
+
+@dataclass(frozen=True)
+class SearchFilter:
+    """Narrows a search inside its ``RepositoryScope``; it never widens it (ADR-0017).
+
+    Every set condition must hold (AND); ``None`` means "no condition". An empty set of
+    document or uploader IDs matches nothing. The index applies the conditions inside every
+    sub-query, before ranking, counting and facets (REQ-SRCH-6).
+
+    * ``name_contains``: case-insensitive substring of the document name.
+    * ``uploaded_from`` (inclusive) and ``uploaded_before`` (exclusive): upload time range.
+    * ``match``: the sub-queries to run; the vector sub-query also needs a query vector.
+    * ``min_similarity``: takes effect only above the configured minimum (REQ-SRCH-7).
+    """
+
+    document_ids: frozenset[UUID] | None = None
+    uploader_ids: frozenset[UUID] | None = None
+    name_contains: str | None = None
+    uploaded_from: datetime | None = None
+    uploaded_before: datetime | None = None
+    match: frozenset[MatchKind] = field(default=ALL_MATCH_KINDS)
+    min_similarity: float | None = None
+
+    def __post_init__(self) -> None:
+        if not self.match:
+            raise InvalidValue("A search needs at least one kind of match.")
+        for ids in (self.document_ids, self.uploader_ids):
+            if ids is not None and len(ids) > FILTER_IDS_MAX:
+                raise InvalidValue(f"A filter lists at most {FILTER_IDS_MAX} IDs.")
+        if self.name_contains is not None and not (
+            1 <= len(self.name_contains) <= NAME_FILTER_MAX_LENGTH
+        ):
+            raise InvalidValue(f"A name filter has 1 to {NAME_FILTER_MAX_LENGTH} characters.")
+        for moment in (self.uploaded_from, self.uploaded_before):
+            if moment is not None and moment.tzinfo is None:
+                raise InvalidValue("Upload times need a time zone.")
+        if (
+            self.uploaded_from is not None
+            and self.uploaded_before is not None
+            and self.uploaded_from >= self.uploaded_before
+        ):
+            raise InvalidValue("The upload time range is empty.")
+        if self.min_similarity is not None and not 0.0 <= self.min_similarity <= 1.0:
+            raise InvalidValue("The minimum similarity is between 0 and 1.")
+
+    @property
+    def matches_nothing(self) -> bool:
+        """An empty ID list: the search has nothing to look at and the index is not queried."""
+        return self.document_ids == frozenset() or self.uploader_ids == frozenset()
+
+    def min_similarity_above(self, configured: float) -> float:
+        """The requested minimum similarity if it is stricter than ``configured``."""
+        if self.min_similarity is None:
+            return configured
+        return max(configured, self.min_similarity)
+
+
+def name_filter(value: str | None) -> str | None:
+    """The name filter without surrounding whitespace; empty means no filter."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+NO_FILTER = SearchFilter()
 
 
 @dataclass(frozen=True)
@@ -80,6 +165,27 @@ class SearchHit:
     excerpt: str
     score: float
     """Fused score of the best passage; orders the hits of one result list."""
+    uploader_id: UUID
+    uploader_username: str
+    uploaded_at: datetime
+
+
+@dataclass(frozen=True)
+class FacetValue:
+    """One value of a facet and the number of hits (documents) that have it (REQ-SRCH-8)."""
+
+    id: UUID
+    name: str
+    count: int
+
+
+@dataclass(frozen=True)
+class Facets:
+    """Hits of the whole filtered result list per repository and per uploader, each ordered by
+    descending count, then name (case-insensitive), then ID."""
+
+    repositories: list[FacetValue] = field(default_factory=list)
+    uploaders: list[FacetValue] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -87,6 +193,7 @@ class HitPage:
     hits: list[SearchHit]
     total: int
     """Number of documents in the whole (capped) result list, not only on this page."""
+    facets: Facets = field(default_factory=Facets)
 
 
 @dataclass(frozen=True)

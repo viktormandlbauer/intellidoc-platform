@@ -1,8 +1,9 @@
-"""Repositories, memberships, documents and the outbox in PostgreSQL, via SQLAlchemy Core."""
+"""Repositories, memberships, documents, the outbox and contexts in PostgreSQL, via SQLAlchemy
+Core."""
 
 import logging
 from array import array
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID
@@ -33,6 +34,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from intellidoc_platform.adapters.outbound.postgres.tables import (
     REPOSITORY_NAME_UNIQUE_INDEX,
     chunks,
+    context_documents,
+    contexts,
     documents,
     outbox_jobs,
     repositories,
@@ -40,6 +43,7 @@ from intellidoc_platform.adapters.outbound.postgres.tables import (
     users,
 )
 from intellidoc_platform.application.ports import StatementTimedOut, TransactionOutcome
+from intellidoc_platform.domain.contexts import Context, SelectedDocument
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -332,6 +336,134 @@ def _to_document(row: Row[*tuple[object, ...]]) -> Document:
         processing_started_at=_utc(row.processing_started_at),
         processing_step=row.processing_step,
         error_message=row.error_message,
+    )
+
+
+class PostgresContextRepository:
+    def __init__(self, connection: Connection) -> None:
+        self._connection = connection
+
+    def get(self, context_id: UUID, *, for_update: bool = False) -> Context | None:
+        query = select(contexts).where(contexts.c.id == context_id)
+        if for_update:
+            query = query.with_for_update()
+        row = self._connection.execute(query).one_or_none()
+        return _to_context(row) if row else None
+
+    def add(self, context: Context) -> None:
+        self._connection.execute(insert(contexts).values(**_context_values(context)))
+
+    def update(self, context: Context) -> None:
+        values = _context_values(context)
+        self._connection.execute(
+            update(contexts)
+            .where(contexts.c.id == context.id)
+            .values(name=values["name"], updated_at=values["updated_at"])
+        )
+
+    def delete(self, context_id: UUID) -> None:
+        self._connection.execute(
+            delete(context_documents).where(context_documents.c.context_id == context_id)
+        )
+        self._connection.execute(delete(contexts).where(contexts.c.id == context_id))
+
+    def list_for_owner(self, owner_id: UUID, *, offset: int, limit: int) -> list[Context]:
+        query = (
+            select(contexts)
+            .where(contexts.c.owner_id == owner_id)
+            .order_by(contexts.c.updated_at.desc(), contexts.c.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [_to_context(row) for row in self._connection.execute(query)]
+
+    def count_for_owner(self, owner_id: UUID) -> int:
+        query = select(func.count()).select_from(contexts).where(contexts.c.owner_id == owner_id)
+        return self._connection.execute(query).scalar_one()
+
+    def count_documents(self, context_ids: Collection[UUID]) -> dict[UUID, int]:
+        counts = dict.fromkeys(context_ids, 0)
+        if not counts:
+            return counts
+        query = (
+            select(context_documents.c.context_id, func.count())
+            .where(context_documents.c.context_id.in_(list(counts)))
+            .group_by(context_documents.c.context_id)
+        )
+        for context_id, count in self._connection.execute(query):
+            counts[context_id] = count
+        return counts
+
+    def list_documents(self, context_id: UUID) -> list[SelectedDocument]:
+        query = (
+            select(
+                *_DOCUMENT_COLUMNS,
+                repositories.c.name.label("repository_name"),
+                repositories.c.active.label("repository_active"),
+                context_documents.c.added_at,
+            )
+            .select_from(
+                context_documents.join(
+                    documents, documents.c.id == context_documents.c.document_id
+                ).join(repositories, repositories.c.id == documents.c.repository_id)
+            )
+            .where(context_documents.c.context_id == context_id)
+            .order_by(context_documents.c.added_at, context_documents.c.document_id)
+        )
+        selected = []
+        for row in self._connection.execute(query):
+            added_at = _utc(row.added_at)
+            assert added_at is not None  # noqa: S101  # NOT NULL column
+            selected.append(
+                SelectedDocument(
+                    document=_to_document(row),
+                    repository=Repository(
+                        id=row.repository_id,
+                        name=RepositoryName(row.repository_name),
+                        active=row.repository_active,
+                    ),
+                    added_at=added_at,
+                )
+            )
+        return selected
+
+    def add_document(self, context_id: UUID, document_id: UUID, added_at: datetime) -> None:
+        statement = (
+            pg_insert(context_documents)
+            .values(context_id=context_id, document_id=document_id, added_at=added_at)
+            .on_conflict_do_nothing(index_elements=["context_id", "document_id"])
+        )
+        self._connection.execute(statement)
+
+    def remove_document(self, context_id: UUID, document_id: UUID) -> None:
+        self._connection.execute(
+            delete(context_documents).where(
+                context_documents.c.context_id == context_id,
+                context_documents.c.document_id == document_id,
+            )
+        )
+
+
+def _context_values(context: Context) -> dict[str, object]:
+    return {
+        "id": context.id,
+        "owner_id": context.owner_id,
+        "name": context.name,
+        "created_at": context.created_at,
+        "updated_at": context.updated_at,
+    }
+
+
+def _to_context(row: Row[*tuple[object, ...]]) -> Context:
+    created_at, updated_at = _utc(row.created_at), _utc(row.updated_at)
+    assert created_at is not None  # noqa: S101  # NOT NULL column
+    assert updated_at is not None  # noqa: S101  # NOT NULL column
+    return Context(
+        id=row.id,
+        owner_id=row.owner_id,
+        name=row.name,
+        created_at=created_at,
+        updated_at=updated_at,
     )
 
 

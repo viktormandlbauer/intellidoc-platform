@@ -23,6 +23,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError, SQLAlch
 
 from intellidoc_platform.adapters.outbound.postgres.documents import (
     PostgresChunkRepository,
+    PostgresContextRepository,
     PostgresDocumentRepository,
     PostgresMembershipRepository,
     PostgresOutboxRepository,
@@ -160,6 +161,7 @@ class _Repositories:
         self.documents = PostgresDocumentRepository(connection)
         self.outbox = PostgresOutboxRepository(connection)
         self.chunks = PostgresChunkRepository(connection)
+        self.contexts = PostgresContextRepository(connection)
 
 
 class PostgresUnitOfWork:
@@ -192,6 +194,10 @@ class PostgresUnitOfWork:
     @property
     def chunks(self) -> PostgresChunkRepository:
         return self._active().chunks
+
+    @property
+    def contexts(self) -> PostgresContextRepository:
+        return self._active().contexts
 
     def _active(self) -> _Repositories:
         if self._repos is None:

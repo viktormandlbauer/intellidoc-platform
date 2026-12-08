@@ -8,7 +8,7 @@ linguistic details the in-memory adapter does not imitate (stemming, trigrams).
 """
 
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -28,7 +28,7 @@ from intellidoc_platform.domain.documents import (
     TextSearchConfig,
 )
 from intellidoc_platform.domain.repositories import Repository, RepositoryName
-from intellidoc_platform.domain.search import Ranking, SearchQuery
+from intellidoc_platform.domain.search import MatchKind, Ranking, SearchFilter, SearchQuery
 from tests.helpers import add_users, make_user
 
 MODEL = "test/model"
@@ -72,15 +72,17 @@ class Corpus:
         status: ProcessingStatus = ProcessingStatus.INDEXED,
         active: bool = True,
         config: TextSearchConfig = TextSearchConfig.GERMAN,
+        uploader_id: UUID | None = None,
+        uploaded_at: datetime = T0,
     ) -> Document:
         document = Document(
             id=uuid4(),
             repository_id=self.repositories[repository].id,
-            uploader_id=self.uploader_id,
+            uploader_id=uploader_id or self.uploader_id,
             name=name,
             size_bytes=100,
             sha256="ab" * 32,
-            uploaded_at=T0,
+            uploaded_at=uploaded_at,
             active=active,
             processing_status=status,
         )
@@ -431,3 +433,188 @@ def test_trigram_match_is_not_an_exact_match(postgres_corpus: Corpus) -> None:
     (passage,) = corpus.index.passages(corpus.all(), SearchQuery("RV-2024117"), limit=10)
 
     assert not passage.exact_match
+
+
+# --- Filters and facets (ADR-0017) ------------------------------------------------------------
+
+
+def _filtered(
+    corpus: Corpus, query: SearchQuery, filters: SearchFilter, scope: RepositoryScope | None = None
+) -> list[UUID]:
+    page = corpus.index.search(scope or corpus.all(), query, filters=filters, offset=0, limit=100)
+    return [hit.document_id for hit in page.hits]
+
+
+@pytest.mark.parametrize("match", [MatchKind.KEYWORD, MatchKind.EXACT, MatchKind.SEMANTIC])
+def test_each_filter_excludes_documents_in_every_sub_query(
+    corpus: Corpus, match: MatchKind
+) -> None:
+    alice = make_user("alice")
+    add_users(corpus.unit_of_work, alice)
+    keep = corpus.document("Legal", Text(TERM_TEXT, concept="supply"), name="Rahmenvertrag.pdf")
+    other = corpus.document("Legal", Text(TERM_TEXT, concept="supply"), name="Nachtrag_1.pdf")
+    old = corpus.document(
+        "Legal",
+        Text(TERM_TEXT, concept="supply"),
+        name="Alt.pdf",
+        uploader_id=alice.id,
+        uploaded_at=T0 - timedelta(days=30),
+    )
+    text = "Lieferung Ersatzteilen" if match is MatchKind.KEYWORD else TERM
+    query = _query(text, "supply")
+    only = frozenset({match})
+
+    assert set(_filtered(corpus, query, SearchFilter(match=only))) == {keep.id, other.id, old.id}
+    assert _filtered(corpus, query, SearchFilter(match=only, name_contains="RAHMEN")) == [keep.id]
+    assert _filtered(corpus, query, SearchFilter(match=only, name_contains="_1")) == [other.id]
+    assert _filtered(corpus, query, SearchFilter(match=only, name_contains="%")) == []
+    assert _filtered(
+        corpus, query, SearchFilter(match=only, uploader_ids=frozenset({alice.id}))
+    ) == [old.id]
+    assert _filtered(corpus, query, SearchFilter(match=only, uploaded_before=T0)) == [old.id]
+    assert set(_filtered(corpus, query, SearchFilter(match=only, uploaded_from=T0))) == {
+        keep.id,
+        other.id,
+    }
+    assert _filtered(
+        corpus, query, SearchFilter(match=only, document_ids=frozenset({other.id}))
+    ) == [other.id]
+
+
+def test_filtered_documents_count_nowhere(corpus: Corpus) -> None:
+    corpus.document("Legal", TERM_TEXT, name="A.pdf")
+    b = corpus.document("HR", TERM_TEXT, name="B.pdf")
+
+    page = corpus.index.search(
+        corpus.all(), _query(TERM), filters=SearchFilter(name_contains="B."), offset=0, limit=10
+    )
+    passages = corpus.index.passages(
+        corpus.all(), _query(TERM), filters=SearchFilter(name_contains="B."), limit=10
+    )
+
+    assert [h.document_id for h in page.hits] == [b.id]
+    assert page.total == 1
+    assert [f.name for f in page.facets.repositories] == ["HR"]
+    assert [f.count for f in page.facets.uploaders] == [1]
+    assert {p.document_id for p in passages} == {b.id}
+
+
+def test_a_document_filter_cannot_leave_the_scope(corpus: Corpus) -> None:
+    hr = corpus.document("HR", TERM_TEXT)
+
+    ids = _filtered(
+        corpus, _query(TERM), SearchFilter(document_ids=frozenset({hr.id})), corpus.scope("Legal")
+    )
+
+    assert ids == []
+
+
+def test_disabled_sub_queries_contribute_nothing(corpus: Corpus) -> None:
+    exact = corpus.document("Legal", TERM_TEXT)
+    meaning = corpus.document("Legal", Text(FILLER, concept="supply"))
+    query = _query(TERM, "supply")
+
+    assert set(_filtered(corpus, query, SearchFilter())) == {exact.id, meaning.id}
+    assert _filtered(corpus, query, SearchFilter(match=frozenset({MatchKind.EXACT}))) == [exact.id]
+    assert _filtered(corpus, query, SearchFilter(match=frozenset({MatchKind.SEMANTIC}))) == [
+        meaning.id
+    ]
+    # Semantic only, but no query vector: no sub-query can run.
+    assert (
+        _filtered(corpus, SearchQuery(TERM), SearchFilter(match=frozenset({MatchKind.SEMANTIC})))
+        == []
+    )
+
+
+def test_min_similarity_only_raises_the_configured_threshold(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", Text(FILLER, concept="supply"))
+    query = _query("replacement components", "supply")
+
+    assert _filtered(corpus, query, SearchFilter(min_similarity=0.0)) == [d1.id]
+    assert _filtered(corpus, query, SearchFilter(min_similarity=1.0)) == [d1.id]
+    # Nearly orthogonal vectors stay below the configured 0.5 even with a lower request.
+    assert _filtered(corpus, _query("other", "unrelated"), SearchFilter(min_similarity=0.0)) == []
+
+
+def test_hits_carry_uploader_and_facets_are_ordered(corpus: Corpus) -> None:
+    alice = make_user("alice")
+    add_users(corpus.unit_of_work, alice)
+    corpus.document("Legal", TERM_TEXT)
+    corpus.document("HR", TERM_TEXT)
+    corpus.document("HR", TERM_TEXT, uploader_id=alice.id)
+
+    page = corpus.index.search(corpus.all(), _query(TERM), offset=0, limit=1)
+
+    assert len(page.hits) == 1
+    assert page.hits[0].uploader_username in {"alice", "bob"}
+    assert page.hits[0].uploaded_at == T0
+    assert [(f.name, f.count) for f in page.facets.repositories] == [("HR", 2), ("Legal", 1)]
+    assert [(f.name, f.count) for f in page.facets.uploaders] == [("bob", 2), ("alice", 1)]
+
+
+# --- Embedded passages for the passage map (REQ-MAP-1, REQ-MAP-2, ADR-0018) ---------------------
+
+
+def test_embedded_passages_are_those_of_the_scope_only(corpus: Corpus) -> None:
+    legal = corpus.document("Legal", TERM_TEXT, FILLER)
+    corpus.document("HR", "Urlaubsantrag")
+
+    result = corpus.index.embedded_passages(corpus.scope("Legal"), limit=100)
+
+    assert {e.passage.document_id for e in result.passages} == {legal.id}
+    assert result.total == 2
+
+
+def test_embedded_passages_carry_passage_details_and_vector(corpus: Corpus) -> None:
+    document = corpus.document(
+        "Legal", Text(TERM_TEXT, page=4), name="Rahmen.pdf", config=TextSearchConfig.ENGLISH
+    )
+
+    result = corpus.index.embedded_passages(corpus.all(), limit=100)
+
+    embedded = result.passages[0]
+    passage = embedded.passage
+    assert passage.document_id == document.id
+    assert passage.document_name == "Rahmen.pdf"
+    assert passage.repository_id == corpus.repositories["Legal"].id
+    assert passage.repository_name == "Legal"
+    assert passage.page == 4
+    assert passage.language is TextSearchConfig.ENGLISH
+    assert passage.text == TERM_TEXT
+    assert embedded.vector == pytest.approx(hash_vector(TERM_TEXT), abs=1e-6)
+
+
+def test_embedded_passages_leave_out_unsearchable_and_unembedded_chunks(corpus: Corpus) -> None:
+    kept = corpus.document("Legal", FILLER)
+    corpus.document("Legal", FILLER, status=ProcessingStatus.PROCESSING)
+    corpus.document("Legal", FILLER, active=False)
+    corpus.document("Legal", Text(FILLER, model=None), Text(FILLER, model="test/other"))
+    corpus.repository("Archive", active=False)
+    corpus.document("Archive", FILLER)
+
+    result = corpus.index.embedded_passages(corpus.all(), limit=100)
+
+    assert [e.passage.document_id for e in result.passages] == [kept.id]
+    assert result.total == 1
+
+
+def test_embedded_passages_are_newest_documents_first_and_capped(corpus: Corpus) -> None:
+    old = corpus.document("Legal", "alt eins", "alt zwei", uploaded_at=T0 - timedelta(days=9))
+    new = corpus.document("HR", "neu eins", "neu zwei", "neu drei", uploaded_at=T0)
+
+    result = corpus.index.embedded_passages(corpus.all(), limit=4)
+
+    assert [(e.passage.document_id, e.passage.text) for e in result.passages] == [
+        (new.id, "neu eins"),
+        (new.id, "neu zwei"),
+        (new.id, "neu drei"),
+        (old.id, "alt eins"),
+    ]
+    assert result.total == 5
+
+
+def test_no_embedded_passages_give_an_empty_result(corpus: Corpus) -> None:
+    result = corpus.index.embedded_passages(corpus.all(), limit=100)
+
+    assert result.passages == []
+    assert result.total == 0

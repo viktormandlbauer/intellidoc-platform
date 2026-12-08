@@ -34,6 +34,8 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
         "outbox_jobs",
         "chunks",
         "system_settings",
+        "contexts",
+        "context_documents",
     }
     chunk_columns = {c["name"]: c for c in inspect(postgres_engine).get_columns("chunks")}
     # BAAI/bge-m3 vectors (ADR-0014); empty for chunks indexed before the model existed.

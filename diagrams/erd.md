@@ -1,6 +1,6 @@
 # Core data model
 
-This draft ERD covers users and their API keys, repository access, document metadata, processing jobs, the search index, and system settings.
+This draft ERD covers users and their API keys, repository access, document metadata, processing jobs, the search index, saved contexts, and system settings.
 The search schema and its query are decided in [ADR-0009](../docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md); where this diagram and the ADR differ, the ADR applies.
 
 ```mermaid
@@ -13,6 +13,9 @@ erDiagram
     DOCUMENT ||--o{ OUTBOX_JOB : schedules
     DOCUMENT ||--o{ CHUNK : "is split into"
     USER |o--o{ SYSTEM_SETTING : "last changed"
+    USER ||--o{ CONTEXT : owns
+    CONTEXT ||--o{ CONTEXT_DOCUMENT : selects
+    DOCUMENT ||--o{ CONTEXT_DOCUMENT : "is selected in"
 
     USER {
         id id PK
@@ -82,6 +85,20 @@ erDiagram
         string embedding_model "Set together with embedding"
     }
 
+    CONTEXT {
+        id id PK
+        id owner_id FK
+        string name
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    CONTEXT_DOCUMENT {
+        id context_id PK, FK
+        id document_id PK, FK
+        timestamp added_at
+    }
+
     SYSTEM_SETTING {
         string name PK "answer_provider"
         string value "local or external"
@@ -103,5 +120,6 @@ erDiagram
 - A chunk belongs to one document and carries the page of its passage. The worker replaces all chunks of a document and sets it `indexed` in one transaction that locks the document row and checks that it is active and the attempt is current, so reprocessing never duplicates chunks.
 - Indexes on `CHUNK`: GIN on `tsv` and on `tsv_simple`, GIN `pg_trgm` on `text`, HNSW (cosine) on `embedding`, and a unique B-tree on `document_id, seq`. Every search sub-query joins `CHUNK → DOCUMENT → REPOSITORY` and filters on the repository scope, active document, status `indexed`, and active repository. The vector sub-query uses only chunks whose `embedding_model` is the configured model.
 - `embedding` and `embedding_model` are both set or both empty. Chunks indexed before the embedding model was added (phase 4a) have neither; their documents are found only lexically until they are reprocessed ([ADR-0014](../docs/adr/0014-use-bge-m3-as-embedding-model.md)).
+- A context belongs to one user and holds at most 100 documents, each once, from any repositories. It stores only document IDs: whether a selected document is shown or used for an answer is decided on every request from the owner's current roles and the document's and repository's state ([ADR-0017](../docs/adr/0017-answer-questions-about-saved-contexts-through-filtered-search.md)). Deleting a context deletes its rows; documents are never deleted, so `CONTEXT_DOCUMENT` keeps its foreign key to them.
 
 See the [requirements](../docs/requirements.md), [authentication ADR](../docs/adr/0004-authenticate-with-signed-jwt-and-per-request-user-check.md), and [upload ADR](../docs/adr/0012-validate-uploads-before-storing-original-and-metadata.md).
