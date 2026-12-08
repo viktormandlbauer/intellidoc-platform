@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Anchor, Group, Pagination, Stack, Table, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Anchor, Group, Pagination, Select, Stack, Table, Text, Tooltip } from '@mantine/core'
 import { Dropzone, PDF_MIME_TYPE, type FileRejection } from '@mantine/dropzone'
 import { modals } from '@mantine/modals'
 import { notifications } from '@mantine/notifications'
@@ -7,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { api, errorMessage, unwrap, type DocumentInfo, type Repository } from '../api/client'
-import { queryKeys, statusPollInterval } from '../api/queries'
+import { queryKeys, statusPollInterval, useRepositoryTemplates } from '../api/queries'
 import { useCurrentUser } from '../auth/useAuth'
 import { canDeactivateDocument, canUpload } from '../auth/permissions'
 import { formatBytes } from '../format'
@@ -74,7 +74,7 @@ export function DocumentsPanel({ repository }: { repository: Repository }) {
 
   return (
     <Stack>
-      {canUpload(repository.role) && <UploadZone repositoryId={repository.id} onUploaded={refresh} />}
+      {canUpload(repository.role) && <UploadZone repository={repository} onUploaded={refresh} />}
 
       {documents.isError && <Alert color="red">{errorMessage(documents.error)}</Alert>}
 
@@ -134,8 +134,16 @@ export function DocumentsPanel({ repository }: { repository: Repository }) {
   )
 }
 
-function UploadZone({ repositoryId, onUploaded }: { repositoryId: string; onUploaded: () => void }) {
+/** The template choice of an upload (REQ-EXT-5): the repository's default, none or a template. */
+const DEFAULT_CHOICE = 'default'
+const NO_TEMPLATE = 'none'
+
+function UploadZone({ repository, onUploaded }: { repository: Repository; onUploaded: () => void }) {
+  const repositoryId = repository.id
   const [uploading, setUploading] = useState(false)
+  const [choice, setChoice] = useState(DEFAULT_CHOICE)
+  const templates = useRepositoryTemplates(repositoryId)
+  const defaultTemplate = templates.data?.items.find((t) => t.id === templates.data?.default_template_id)
 
   async function upload(files: File[]) {
     setUploading(true)
@@ -146,7 +154,10 @@ function UploadZone({ repositoryId, onUploaded }: { repositoryId: string; onUplo
       try {
         unwrap(
           await api.POST('/api/v1/repositories/{repository_id}/documents', {
-            params: { path: { repository_id: repositoryId } },
+            params: {
+              path: { repository_id: repositoryId },
+              query: choice === DEFAULT_CHOICE ? {} : { template: choice },
+            },
             // The generated type describes the multipart field as a string; the browser sends the file.
             body: body as unknown as { file: string },
             bodySerializer: (value) => value as unknown as FormData,
@@ -172,7 +183,26 @@ function UploadZone({ repositoryId, onUploaded }: { repositoryId: string; onUplo
   }
 
   return (
-    <Dropzone onDrop={(files) => void upload(files)} onReject={reject} accept={PDF_MIME_TYPE} loading={uploading}>
+    <Stack gap="xs">
+      {templates.data && templates.data.items.length > 0 && (
+        <Select
+          maw={420}
+          label="Extraction template"
+          description="Its fields are extracted from the documents after indexing."
+          data={[
+            {
+              value: DEFAULT_CHOICE,
+              label: defaultTemplate ? `Repository default (${defaultTemplate.name})` : 'Repository default (none)',
+            },
+            ...templates.data.items.map((t) => ({ value: t.id, label: t.name })),
+            { value: NO_TEMPLATE, label: 'No template' },
+          ]}
+          value={choice}
+          onChange={(value) => setChoice(value ?? DEFAULT_CHOICE)}
+          allowDeselect={false}
+        />
+      )}
+      <Dropzone onDrop={(files) => void upload(files)} onReject={reject} accept={PDF_MIME_TYPE} loading={uploading}>
       <Group justify="center" gap="md" mih={90} style={{ pointerEvents: 'none' }}>
         <Dropzone.Accept>
           <IconUpload size={36} stroke={1.5} />
@@ -191,5 +221,6 @@ function UploadZone({ repositoryId, onUploaded }: { repositoryId: string; onUplo
         </div>
       </Group>
     </Dropzone>
+    </Stack>
   )
 }

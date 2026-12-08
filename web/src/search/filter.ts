@@ -141,14 +141,20 @@ function nested(filter: ApiFilter): string {
 }
 
 /** Why the API would reject this search, or null if it is valid. */
-export function searchProblem(query: string | null, filter: ApiFilter | null): string | null {
-  if (query === null && filter === null) return 'Enter a search text or a filter term.'
+export function searchProblem(
+  query: string | null,
+  filter: ApiFilter | null,
+  hasFieldConditions = false,
+): string | null {
+  if (query === null && filter === null) {
+    return hasFieldConditions ? null : 'Enter a search text, a filter term or a field condition.'
+  }
   if (filter === null) return null
   if (filterTerms(filter) > FILTER_MAX_TERMS) return `A filter has at most ${FILTER_MAX_TERMS} terms.`
   if (filterDepth(filter) > FILTER_MAX_DEPTH) {
     return `A filter is nested at most ${FILTER_MAX_DEPTH} levels deep (each NOT counts as a level).`
   }
-  if (query === null && positiveTerms(filter).length === 0) {
+  if (query === null && !hasFieldConditions && positiveTerms(filter).length === 0) {
     return 'Without a search text, the filter needs at least one term that is not excluded.'
   }
   return null

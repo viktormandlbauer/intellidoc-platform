@@ -65,10 +65,13 @@ test('updates and removes blocks by id without touching the others', () => {
 })
 
 test('reports the problems the API would reject', () => {
-  expect(searchProblem(null, null)).toMatch(/search text or a filter/)
+  expect(searchProblem(null, null)).toMatch(/search text, a filter term or a field condition/)
   expect(searchProblem('2024-117', null)).toBeNull()
   expect(searchProblem(null, { type: 'not', operand: term('Entwurf') })).toMatch(/not excluded/)
   expect(searchProblem('Vertrag', { type: 'not', operand: term('Entwurf') })).toBeNull()
+  // Field conditions alone are a search (REQ-SRCH-10).
+  expect(searchProblem(null, null, true)).toBeNull()
+  expect(searchProblem(null, { type: 'not', operand: term('Entwurf') }, true)).toBeNull()
 
   const many: ApiFilter = { type: 'or', operands: Array.from({ length: FILTER_MAX_TERMS + 1 }, (_, n) => term(`${n}`)) }
   expect(searchProblem('x', many)).toMatch(/at most 20 terms/)

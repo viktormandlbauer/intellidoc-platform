@@ -18,6 +18,16 @@ export type Facets = Schemas['FacetsResponse']
 export type Context = Schemas['ContextResponse']
 export type ContextSummary = Schemas['ContextSummaryResponse']
 export type ContextDocument = Schemas['ContextDocumentResponse']
+export type Template = Schemas['TemplateResponse']
+export type TemplateBody = Schemas['TemplateBody']
+export type TemplateFieldBody = Schemas['TemplateFieldBody']
+export type FieldType = Schemas['FieldType']
+export type FieldOperator = Schemas['FieldOperator']
+export type FieldCondition = Schemas['FieldConditionBody']
+export type FieldFacet = Schemas['FieldFacetResponse']
+export type RepositoryTemplates = Schemas['RepositoryTemplatesResponse']
+export type DocumentFields = Schemas['DocumentFieldsResponse']
+export type ExtractionStatus = Schemas['ExtractionStatus']
 
 const TOKEN_KEY = 'intellidoc.token'
 

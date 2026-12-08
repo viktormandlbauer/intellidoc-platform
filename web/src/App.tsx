@@ -8,6 +8,7 @@ import { LoginPage } from './pages/LoginPage'
 import { MapPage } from './pages/MapPage'
 import { RepositoriesPage } from './pages/RepositoriesPage'
 import { RepositoryPage } from './pages/RepositoryPage'
+import { TemplatesPage } from './pages/TemplatesPage'
 import { UsersPage } from './pages/UsersPage'
 
 const DocumentViewerPage = lazy(() =>
@@ -45,6 +46,7 @@ export function App() {
         <Route path="map" element={<MapPage />} />
         <Route path="repositories" element={<RepositoriesPage />} />
         <Route path="repositories/:repositoryId" element={<RepositoryPage />} />
+        <Route path="templates" element={<TemplatesPage />} />
         <Route
           path="documents/:documentId"
           element={

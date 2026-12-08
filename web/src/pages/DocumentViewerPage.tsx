@@ -7,6 +7,7 @@ import { Document, Page, pdfjs } from 'react-pdf'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { errorMessage, fetchDocumentContent } from '../api/client'
 import { useDocument } from '../api/queries'
+import { DocumentFieldsPanel } from '../components/DocumentFieldsPanel'
 import { StatusBadge } from '../components/StatusBadge'
 
 // pdf.js parses in a worker bundled with the app, so no script is loaded from another origin.
@@ -80,6 +81,8 @@ export function DocumentViewerPage() {
       </Group>
 
       {error && <Alert color="red">{errorMessage(error)}</Alert>}
+
+      {info.data && <DocumentFieldsPanel document={info.data} onGoToPage={goTo} />}
 
       {pageCount !== null && pageCount > 1 && (
         <Group justify="center">

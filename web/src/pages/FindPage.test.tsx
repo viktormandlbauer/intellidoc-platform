@@ -19,6 +19,8 @@ const HIT = {
   score: 0.03,
   uploader: { id: 'u1', username: 'carol' },
   uploaded_at: '2026-12-01T09:30:00Z',
+  template_name: null,
+  fields: [],
 }
 
 function renderPage() {
@@ -35,7 +37,7 @@ function renderPage() {
           offset: 0,
           limit: 10,
           semantic: false,
-          facets: { repositories: [], uploaders: [] },
+          facets: { repositories: [], uploaders: [], fields: [] },
         })
       }
       return json({ items: [], total: 0, offset: 0, limit: 200 })
