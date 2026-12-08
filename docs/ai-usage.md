@@ -807,13 +807,14 @@ The team chose Caddy; the AI wrote the ADR and compared it with nginx and Traefi
 
 ## 19. Boolean filter for search (REQ-SRCH-6)
 
-Requested in the session as "a construction kit": stack AND and OR to narrow a search. Generated with Claude Code (Opus 5.5).
+Requested in the session as "a construction kit": stack AND and OR to narrow a search, built dynamically in the web client too. Generated with Claude Code (Opus 5.5).
 
 - **Domain:** `Term`, `AllOf`, `AnyOf` and `Not` in `domain/search.py`, with `search_filter` (limits: 6 levels, 20 terms of 1–200 characters, no empty groups) and `positive_terms` (terms under an even number of NOTs). `SearchQuery` carries the filter; its text is optional if the filter has a positive term.
 - **PostgreSQL adapter:** a `matched` CTE with the permitted documents the filter selects, one `EXISTS` per term (`phraseto_tsquery` in the chunk's language or in `simple`); every sub-query is restricted to it, and a new `flt` sub-query adds the best chunk of each selected document by its number of positive terms, weighted with `filter_weight` (1.0) in the RRF. Terms are bound parameters only. No migration: the existing GIN indexes on `tsv` and `tsv_simple` are used.
 - **API:** `POST /api/v1/search` takes an optional `filter` of nested blocks `{"type": "term" | "and" | "or" | "not", …}`; `query` became optional when a filter is given. A search by filter only reports `semantic: false`.
 - **Tests:** contract tests on both adapters (AND across pages, OR ranking, NOT, nesting, double negation, filter with query, every sub-query restricted, scope and status, terms that look like SQL), a PostgreSQL-only stemming test, domain tests for the limits, and API tests for AC-7.7, every role (AC-8.4) and invalid filters.
-- **Checks:** ruff, mypy, import-linter and all unit and contract tests with PostgreSQL passed locally; the integration tests against the stack were not run.
+- **Web client:** a **Filter** button on the search page opens a builder (`components/QueryBuilder.tsx`): a root group whose blocks are combined with "All of (AND)" or "Any of (OR)", **+ Term** and **+ Group** to add blocks (a new group defaults to the opposite operator), a NOT chip on every term and nested group, a trash button per block and a colour per nesting level. `search/filter.ts` turns the tree into the API's filter (empty terms and groups dropped, groups of one block flattened), shows it as a readable expression under the builder while it is edited, and checks the API's limits before searching. The search text becomes optional while a filter is used. `web/openapi.json` and `schema.d.ts` were regenerated.
+- **Checks:** ruff, mypy, import-linter and all unit and contract tests with PostgreSQL passed locally; the web client's typecheck, oxlint, vitest (filter model and the search page) and build passed. The builder was tried in the browser against the API with in-memory adapters and demo documents; the integration tests against the stack were not run.
 
 | Item | AI choice | Why it needs checking |
 |---|---|---|
@@ -823,6 +824,7 @@ Requested in the session as "a construction kit": stack AND and OR to narrow a s
 | Filter-only ranking | Number of positive terms in the best passage, then document ID; at most `candidates` (100) documents | No relevance beyond term counts; more than 100 selected documents are cut off like the other sub-queries |
 | Priority and limits | REQ-SRCH-6 as [S]; 6 levels, 20 terms | Not in the MVP scope of mvp.md; limits chosen to keep the statement small, not measured |
 | NOT-only filters | Accepted together with a query; rejected (422) without one | A filter of only negated terms has nothing to look documents up by |
+| Builder interaction | Results update when the user presses Search, not on every edit; the builder state is kept while it is closed but not in the URL | Live results would cost a search (and an embedding) per keystroke; a shareable URL was not asked for |
 
 ## 20. Lessons learned [Team]
 
