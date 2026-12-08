@@ -36,6 +36,7 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
         "system_settings",
         "contexts",
         "context_documents",
+        "context_passages",
         "extraction_templates",
         "repository_templates",
         "document_extractions",

@@ -717,6 +717,93 @@ def test_a_document_filter_cannot_leave_the_scope(corpus: Corpus) -> None:
     assert ids == []
 
 
+def _chunk_id(corpus: Corpus, document: Document, page: int) -> UUID:
+    with corpus.unit_of_work() as uow:
+        return next(c.id for c in uow.chunks.list_for_document(document.id) if c.page == page)
+
+
+def test_a_chunk_selection_adds_single_passages_to_selected_documents(corpus: Corpus) -> None:
+    """A context's selection (ADR-0017, rule 9): whole documents OR single chunks."""
+    whole = corpus.document("Legal", TERM_TEXT, f"Anlage {TERM}.", name="Ganz.pdf")
+    partly = corpus.document("Legal", TERM_TEXT, f"Preisliste {TERM}.", name="Teil.pdf")
+    corpus.document("Legal", TERM_TEXT, name="Andere.pdf")
+    page_2 = _chunk_id(corpus, partly, 2)
+    selection = SearchFilter(document_ids=frozenset({whole.id}), chunk_ids=frozenset({page_2}))
+
+    passages = corpus.index.passages(corpus.all(), _query(TERM), filters=selection, limit=20)
+    page = corpus.index.search(corpus.all(), _query(TERM), filters=selection, offset=0, limit=10)
+    only_chunks = corpus.index.passages(
+        corpus.all(), _query(TERM), filters=SearchFilter(chunk_ids=frozenset({page_2})), limit=20
+    )
+
+    assert {(p.document_id, p.page) for p in passages} == {
+        (whole.id, 1),
+        (whole.id, 2),
+        (partly.id, 2),
+    }
+    assert {h.document_id for h in page.hits} == {whole.id, partly.id}
+    assert next(h for h in page.hits if h.document_id == partly.id).page == 2
+    assert [(p.document_id, p.page) for p in only_chunks] == [(partly.id, 2)]
+
+
+def test_a_chunk_selection_cannot_leave_the_scope(corpus: Corpus) -> None:
+    hr = corpus.document("HR", TERM_TEXT)
+    selection = SearchFilter(chunk_ids=frozenset({_chunk_id(corpus, hr, 1)}))
+
+    assert (
+        corpus.index.passages(corpus.scope("Legal"), _query(TERM), filters=selection, limit=10)
+        == []
+    )
+
+
+def test_a_selected_chunk_is_found_by_its_vector_alone(corpus: Corpus) -> None:
+    """The vector sub-query keeps scanning for a narrow chunk selection (iterative scans)."""
+    for i in range(30):
+        corpus.document("Legal", Text(f"{FILLER} {i}", concept="supply"), name=f"F{i}.pdf")
+    target = corpus.document("Legal", FILLER, Text(FILLER, concept="supply"), name="Ziel.pdf")
+    selection = SearchFilter(chunk_ids=frozenset({_chunk_id(corpus, target, 2)}))
+
+    passages = corpus.index.passages(
+        corpus.all(), SearchQuery("Lieferung", hash_vector("supply")), filters=selection, limit=5
+    )
+
+    assert [(p.document_id, p.page) for p in passages] == [(target.id, 2)]
+
+
+def test_a_chosen_selection_yields_all_its_text_chunks_matching_ones_first(
+    corpus: Corpus,
+) -> None:
+    """A context's selection (ADR-0017, rule 10): nothing is dropped for lack of similarity."""
+    chosen = corpus.document("Legal", FILLER, TERM_TEXT, f"{FILLER} Anlage", name="Gewählt.pdf")
+    corpus.document("Legal", FILLER, name="Andere.pdf")
+    ids = frozenset({chosen.id})
+    unrelated = SearchQuery("Photosynthese", hash_vector("unrelated"))
+
+    plain = corpus.index.passages(
+        corpus.all(), unrelated, filters=SearchFilter(document_ids=ids), limit=10
+    )
+    all_pages = corpus.index.passages(
+        corpus.all(), unrelated, filters=SearchFilter(document_ids=ids, chosen=True), limit=10
+    )
+    term_first = corpus.index.passages(
+        corpus.all(), _query(TERM), filters=SearchFilter(document_ids=ids, chosen=True), limit=10
+    )
+
+    assert plain == []
+    assert {(p.document_id, p.page) for p in all_pages} == {(chosen.id, n) for n in (1, 2, 3)}
+    assert term_first[0].page == 2
+    assert sorted(p.page for p in term_first) == [1, 2, 3]
+
+
+def test_hits_name_their_best_passage(corpus: Corpus) -> None:
+    document = corpus.document("Legal", FILLER, TERM_TEXT)
+
+    (hit,) = corpus.index.search(corpus.all(), _query(TERM), offset=0, limit=10).hits
+
+    assert hit.page == 2
+    assert hit.passage_id == _chunk_id(corpus, document, 2)
+
+
 def test_disabled_sub_queries_contribute_nothing(corpus: Corpus) -> None:
     exact = corpus.document("Legal", TERM_TEXT)
     meaning = corpus.document("Legal", Text(FILLER, concept="supply"))

@@ -1,5 +1,7 @@
 """Search query, ranking parameters and excerpts (REQ-SRCH-1, REQ-SRCH-3, ADR-0009)."""
 
+from uuid import uuid4
+
 import pytest
 
 from intellidoc_platform.bootstrap.config import ApiSettings
@@ -14,6 +16,7 @@ from intellidoc_platform.domain.search import (
     Filter,
     Not,
     Ranking,
+    SearchFilter,
     SearchQuery,
     Term,
     excerpt,
@@ -192,3 +195,34 @@ def test_search_query_without_text_or_a_positive_filter_term_browses() -> None:
 
     assert SearchQuery("2024-117", search_filter=Not(Term("Entwurf"))).anchor == "2024-117"
     assert SearchQuery(None, search_filter=AnyOf((Term("a b"), Term("c")))).anchor == "a b c"
+
+
+# --- ADR-0017, rule 9: a context's selection of documents and chunks --------------------------
+
+
+def test_document_ids_alone_select_whole_documents() -> None:
+    document, chunk = uuid4(), uuid4()
+    selection = SearchFilter(document_ids=frozenset({document}))
+
+    assert selection.selects(document, chunk)
+    assert not selection.selects(uuid4(), chunk)
+    assert SearchFilter().selects(uuid4(), uuid4())
+
+
+def test_chunk_ids_add_single_chunks_to_the_selected_documents() -> None:
+    document, chunk = uuid4(), uuid4()
+    selection = SearchFilter(document_ids=frozenset({document}), chunk_ids=frozenset({chunk}))
+
+    assert selection.selects(document, uuid4())
+    assert selection.selects(uuid4(), chunk)
+    assert not selection.selects(uuid4(), uuid4())
+    assert not SearchFilter(chunk_ids=frozenset({chunk})).selects(document, uuid4())
+
+
+def test_an_empty_selection_matches_nothing() -> None:
+    assert SearchFilter(document_ids=frozenset()).matches_nothing
+    assert SearchFilter(document_ids=frozenset(), chunk_ids=frozenset()).matches_nothing
+    assert SearchFilter(chunk_ids=frozenset()).matches_nothing
+    selected_chunk = frozenset({uuid4()})
+    assert not SearchFilter(document_ids=frozenset(), chunk_ids=selected_chunk).matches_nothing
+    assert not SearchFilter().matches_nothing

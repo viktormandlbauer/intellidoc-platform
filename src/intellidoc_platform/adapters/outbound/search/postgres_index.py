@@ -137,15 +137,33 @@ def _like_pattern(value: str) -> str:
     return f"%{escaped}%"
 
 
-def _conditions(p: _Params, scope: RepositoryScope, filters: SearchFilter) -> list[str]:
-    """What a document ``d`` of repository ``r`` must satisfy (ADR-0005, ADR-0009, ADR-0017)."""
+def _conditions(
+    p: _Params, scope: RepositoryScope, filters: SearchFilter, *, chunk: bool = False
+) -> list[str]:
+    """What a document ``d`` of repository ``r`` must satisfy (ADR-0005, ADR-0009, ADR-0017).
+
+    With ``chunk``, the statement has a chunk ``c`` and a context's chunk selection applies to
+    it; without, to the documents that have a selected chunk.
+    """
     conditions = [
         f"d.repository_id = ANY({p('scope', sorted(scope.repository_ids, key=str), _UUIDS)})",
         "d.active",
         "d.processing_status = 'indexed'",
         "r.active",
     ]
-    if filters.document_ids is not None:
+    if filters.chunk_ids is not None:
+        documents = sorted(filters.document_ids or (), key=str)
+        chunks = p("chunk_ids", sorted(filters.chunk_ids, key=str), _UUIDS)
+        selected_chunk = (
+            f"c.id = ANY({chunks})"
+            if chunk
+            else f"EXISTS (SELECT 1 FROM chunks sc WHERE sc.document_id = d.id"
+            f" AND sc.id = ANY({chunks}))"
+        )
+        conditions.append(
+            f"(d.id = ANY({p('document_ids', documents, _UUIDS)}) OR {selected_chunk})"
+        )
+    elif filters.document_ids is not None:
         ids = sorted(filters.document_ids, key=str)
         conditions.append(f"d.id = ANY({p('document_ids', ids, _UUIDS)})")
     if filters.uploader_ids is not None:
@@ -206,7 +224,7 @@ def _permitted(
     """The filter of every sub-query; ``selected`` also restricts it to the documents of the
     ``matched`` CTE of a boolean filter, ``text_only`` to text chunks (answers and the passage
     map leave out the ``fields`` chunk, ADR-0019, rule 7)."""
-    conditions = _conditions(p, scope, filters)
+    conditions = _conditions(p, scope, filters, chunk=True)
     if selected:
         conditions.append("d.id IN (SELECT id FROM matched)")
     if text_only:
@@ -350,6 +368,21 @@ brw AS (
 )"""
 
 
+def _selection(permitted: str, candidates: str) -> str:
+    """The text chunks of a chosen selection in document order (ADR-0017, rule 10)."""
+    return f"""
+sel AS (
+    SELECT id, ROW_NUMBER() OVER (ORDER BY document_id, seq) AS rn
+    FROM (
+        SELECT c.id, c.document_id, c.seq
+        {permitted}
+          AND c.kind = 'text'
+        ORDER BY c.document_id, c.seq
+        LIMIT {candidates}
+    ) AS chosen
+)"""
+
+
 def _filtered(hits: str, candidates: str) -> str:
     """The best chunk of each selected document by its number of positive terms."""
     return f"""
@@ -450,6 +483,10 @@ class _Builder:
             ctes.append(_filtered(compiled.hits, candidates))
             weight = p("filter_weight", ranking.filter_weight, Float)
             parts.append(f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM flt")
+        if self._filters.chosen:
+            ctes.append(_selection(permitted, candidates))
+            weight = p("selection_weight", ranking.selection_weight, Float)
+            parts.append(f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM sel")
         if query.browse:
             ctes.append(_browse(permitted, p("browse_limit", self._browse_limit, Integer)))
             parts.append(f"SELECT id, 1.0 / ({rrf_k} + rn) AS score, false AS phrase FROM brw")
@@ -558,13 +595,14 @@ class PostgresSearchIndex:
             )
         sql = f"""{with_clause},
 best AS (
-    SELECT DISTINCT ON (c.document_id) c.document_id, c.page, c.text, f.score
+    SELECT DISTINCT ON (c.document_id) c.document_id, c.page, c.text, f.score,
+           CASE WHEN c.kind = 'text' THEN c.id END AS passage_id
     FROM fused f JOIN chunks c ON c.id = f.id
     ORDER BY c.document_id, f.score DESC, c.seq
 ),
 described AS (
     SELECT b.document_id, d.name AS document_name, d.repository_id,
-           r.name AS repository_name, b.page, b.text, b.score,
+           r.name AS repository_name, b.page, b.text, b.score, b.passage_id,
            d.uploader_id, u.username AS uploader_username, d.uploaded_at,
            {sort} AS sort_value
     FROM best b
@@ -580,7 +618,7 @@ CROSS JOIN (
 ) AS facets
 LEFT JOIN LATERAL (
     SELECT document_id, document_name, repository_id, repository_name, page, text, score,
-           uploader_id, uploader_username, uploaded_at
+           passage_id, uploader_id, uploader_username, uploaded_at
     FROM described
     ORDER BY {order}
     OFFSET {p("offset", offset, Integer)} LIMIT {p("limit", limit, Integer)}
@@ -604,6 +642,7 @@ LEFT JOIN LATERAL (
                 uploaded_at=row.uploaded_at,
                 template_name=extracted.get(row.document_id, (None, ()))[0],
                 fields=extracted.get(row.document_id, (None, ()))[1],
+                passage_id=row.passage_id,
             )
             for row in rows
             if row.document_id is not None

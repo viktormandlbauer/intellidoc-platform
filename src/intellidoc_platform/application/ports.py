@@ -14,7 +14,7 @@ from uuid import UUID
 
 from intellidoc_platform.domain.access import RepositoryScope
 from intellidoc_platform.domain.answers import Prompt
-from intellidoc_platform.domain.contexts import Context, SelectedDocument
+from intellidoc_platform.domain.contexts import Context, SelectedDocument, SelectedPassage
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -266,6 +266,10 @@ class ChunkRepository(Protocol):
         """The document's chunks in ``seq`` order, the ``fields`` chunk (seq -1) first."""
         ...
 
+    def get(self, chunk_id: UUID) -> Chunk | None:
+        """The chunk, text or ``fields``, of any document; ``None`` if it does not exist."""
+        ...
+
 
 class TemplateRepository(Protocol):
     """Extraction templates and the global templates repositories enabled (ERD
@@ -352,8 +356,8 @@ class ExtractionRepository(Protocol):
 
 
 class ContextRepository(Protocol):
-    """Saved contexts and their selected documents (ERD ``CONTEXT``, ``CONTEXT_DOCUMENT``,
-    ADR-0017)."""
+    """Saved contexts and their selected documents and passages (ERD ``CONTEXT``,
+    ``CONTEXT_DOCUMENT``, ``CONTEXT_PASSAGE``, ADR-0017)."""
 
     def get(self, context_id: UUID, *, for_update: bool = False) -> Context | None:
         """The context of any owner. With ``for_update`` it is locked until the unit of work
@@ -391,6 +395,24 @@ class ContextRepository(Protocol):
 
     def remove_document(self, context_id: UUID, document_id: UUID) -> None:
         """Remove the document from the selection; does nothing if it is not selected."""
+        ...
+
+    def count_passages(self, context_ids: Collection[UUID]) -> dict[UUID, int]:
+        """Number of selected passages per context, available or not; 0 for none."""
+        ...
+
+    def list_passages(self, context_id: UUID) -> list[SelectedPassage]:
+        """All selected passages whose chunk still exists, with document and repository,
+        whatever their state, in the order they were added, then by chunk ID."""
+        ...
+
+    def add_passage(self, context_id: UUID, chunk_id: UUID, added_at: datetime) -> None:
+        """Select the chunk; does nothing if it is selected already. The selection goes away
+        with the chunk when its document's chunks are replaced."""
+        ...
+
+    def remove_passage(self, context_id: UUID, chunk_id: UUID) -> None:
+        """Remove the chunk from the selection; does nothing if it is not selected."""
         ...
 
 
@@ -705,6 +727,15 @@ class AnswerModel(Protocol):
         """The answer text, at most ``max_tokens`` tokens long, within ``timeout`` seconds.
 
         Raises ``AnswerModelFailed``; its message never contains the prompt or the answer.
+        """
+        ...
+
+    def stream(self, prompt: Prompt, *, max_tokens: int, timeout: float) -> Iterator[str]:
+        """The answer text in pieces as the model generates it (ADR-0020); joined, they are the
+        answer ``generate`` would give. The whole answer must arrive within ``timeout`` seconds.
+
+        Raises ``AnswerModelFailed`` before the first piece or between pieces; closing the
+        iterator early ends the request to the model.
         """
         ...
 

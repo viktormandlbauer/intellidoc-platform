@@ -18,7 +18,7 @@ from intellidoc_platform.application.ports import (
     CommitOutcomeUnknown,
     TransactionOutcome,
 )
-from intellidoc_platform.domain.contexts import Context, SelectedDocument
+from intellidoc_platform.domain.contexts import Context, SelectedDocument, SelectedPassage
 from intellidoc_platform.domain.documents import (
     Chunk,
     ChunkKind,
@@ -69,6 +69,8 @@ class InMemoryStore:
         self.chunks: dict[UUID, list[Chunk]] = {}
         self.contexts: dict[UUID, Context] = {}
         self.context_documents: dict[tuple[UUID, UUID], datetime] = {}
+        self.context_passages: dict[tuple[UUID, UUID], datetime] = {}
+        """Per context and chunk: when it was selected."""
         self.templates: dict[UUID, Template] = {}
         self.repository_templates: set[tuple[UUID, UUID]] = set()
         self.extractions: dict[UUID, Extraction] = {}
@@ -113,6 +115,7 @@ class _Changes:
         self.chunks: dict[UUID, list[Chunk]] = {}
         self.contexts: dict[UUID, Context | object] = {}
         self.context_documents: dict[tuple[UUID, UUID], datetime | object] = {}
+        self.context_passages: dict[tuple[UUID, UUID], datetime | object] = {}
         self.templates: dict[UUID, Template] = {}
         self.repository_templates: dict[tuple[UUID, UUID], bool] = {}
         self.extractions: dict[UUID, Extraction | object] = {}
@@ -125,6 +128,7 @@ class _Changes:
         self.field_values.clear()
         self.contexts.clear()
         self.context_documents.clear()
+        self.context_passages.clear()
         self.users.clear()
         self.repositories.clear()
         self.memberships.clear()
@@ -187,6 +191,18 @@ class _Tables:
         with self._store.commit_lock:
             rows = dict(self._store.context_documents)
         return _overlay(rows, self._changes.context_documents, datetime)
+
+    def context_passages(self) -> dict[tuple[UUID, UUID], datetime]:
+        with self._store.commit_lock:
+            rows = dict(self._store.context_passages)
+        return _overlay(rows, self._changes.context_passages, datetime)
+
+    def all_chunks(self) -> dict[UUID, Chunk]:
+        """Every chunk of every document by ID."""
+        with self._store.commit_lock:
+            per_document = dict(self._store.chunks)
+        per_document.update(self._changes.chunks)
+        return {chunk.id: chunk for chunks in per_document.values() for chunk in chunks}
 
     def templates(self) -> dict[UUID, Template]:
         with self._store.commit_lock:
@@ -536,6 +552,9 @@ class InMemoryChunkRepository:
     def list_for_document(self, document_id: UUID) -> list[Chunk]:
         return self._tables.chunks(document_id)
 
+    def get(self, chunk_id: UUID) -> Chunk | None:
+        return self._tables.all_chunks().get(chunk_id)
+
 
 class InMemoryContextRepository:
     def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
@@ -566,6 +585,9 @@ class InMemoryContextRepository:
         for key in self._tables.context_documents():
             if key[0] == context_id:
                 self._changes.context_documents[key] = _DELETED
+        for key in self._tables.context_passages():
+            if key[0] == context_id:
+                self._changes.context_passages[key] = _DELETED
 
     def list_for_owner(self, owner_id: UUID, *, offset: int, limit: int) -> list[Context]:
         return self._owned(owner_id)[offset : offset + limit]
@@ -611,6 +633,53 @@ class InMemoryContextRepository:
     def remove_document(self, context_id: UUID, document_id: UUID) -> None:
         if (context_id, document_id) in self._tables.context_documents():
             self._changes.context_documents[(context_id, document_id)] = _DELETED
+
+    def count_passages(self, context_ids: Collection[UUID]) -> dict[UUID, int]:
+        counts = dict.fromkeys(context_ids, 0)
+        chunks = self._tables.all_chunks()
+        for context_id, chunk_id in self._tables.context_passages():
+            # A passage goes away with its chunk, like ON DELETE CASCADE.
+            if context_id in counts and chunk_id in chunks:
+                counts[context_id] += 1
+        return counts
+
+    def list_passages(self, context_id: UUID) -> list[SelectedPassage]:
+        chunks = self._tables.all_chunks()
+        documents = self._tables.documents()
+        repositories = self._tables.repositories()
+        rows = sorted(
+            (
+                (added_at, chunk_id)
+                for (selected_in, chunk_id), added_at in self._tables.context_passages().items()
+                if selected_in == context_id and chunk_id in chunks
+            ),
+            key=lambda row: (row[0], str(row[1])),
+        )
+        selected = []
+        for added_at, chunk_id in rows:
+            chunk = chunks[chunk_id]
+            document = documents[chunk.document_id]
+            selected.append(
+                SelectedPassage(
+                    chunk=chunk,
+                    document=replace(document),
+                    repository=replace(repositories[document.repository_id]),
+                    added_at=added_at,
+                )
+            )
+        return selected
+
+    def add_passage(self, context_id: UUID, chunk_id: UUID, added_at: datetime) -> None:
+        if context_id not in self._tables.contexts():
+            raise ValueError("unknown context")
+        if chunk_id not in self._tables.all_chunks():
+            raise ValueError("unknown chunk")
+        if (context_id, chunk_id) not in self._tables.context_passages():
+            self._changes.context_passages[(context_id, chunk_id)] = added_at
+
+    def remove_passage(self, context_id: UUID, chunk_id: UUID) -> None:
+        if (context_id, chunk_id) in self._tables.context_passages():
+            self._changes.context_passages[(context_id, chunk_id)] = _DELETED
 
     def release_lock(self) -> None:
         if self.holds_lock:
@@ -929,6 +998,9 @@ class InMemoryUnitOfWork:
             self._store.contexts = _overlay(dict(self._store.contexts), changes.contexts, Context)
             self._store.context_documents = _overlay(
                 dict(self._store.context_documents), changes.context_documents, datetime
+            )
+            self._store.context_passages = _overlay(
+                dict(self._store.context_passages), changes.context_passages, datetime
             )
             templates = dict(self._store.templates)
             for template in changes.templates.values():

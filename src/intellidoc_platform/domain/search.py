@@ -285,9 +285,16 @@ class SearchFilter:
     * ``uploaded_from`` (inclusive) and ``uploaded_before`` (exclusive): upload time range.
     * ``match``: the sub-queries to run; the vector sub-query also needs a query vector.
     * ``min_similarity``: takes effect only above the configured minimum (REQ-SRCH-8).
+    * ``chunk_ids``: the selection of a context (ADR-0017, rule 9). With it, a chunk passes if
+      its document is one of ``document_ids`` (if set) **or** it is one of ``chunk_ids``; every
+      other condition still applies. Without it, ``document_ids`` alone restricts the documents.
+    * ``chosen``: the user chose the selected documents and chunks (a context, ADR-0017,
+      rule 10). Similarity then ranks the passages but excludes none: the vector sub-query has
+      no minimum similarity, and answers use the passages without the relevance threshold.
     """
 
     document_ids: frozenset[UUID] | None = None
+    chunk_ids: frozenset[UUID] | None = None
     uploader_ids: frozenset[UUID] | None = None
     name_contains: str | None = None
     uploaded_from: datetime | None = None
@@ -298,13 +305,14 @@ class SearchFilter:
     """Field conditions, combined by AND (REQ-SRCH-10)."""
     fields_match_nothing: bool = False
     """A condition names a template the Principal cannot see (REQ-SRCH-10)."""
+    chosen: bool = False
 
     def __post_init__(self) -> None:
         if len(self.fields) > FIELD_CONDITIONS_MAX:
             raise InvalidValue(f"A search has at most {FIELD_CONDITIONS_MAX} field conditions.")
         if not self.match:
             raise InvalidValue("A search needs at least one kind of match.")
-        for ids in (self.document_ids, self.uploader_ids):
+        for ids in (self.document_ids, self.uploader_ids, self.chunk_ids):
             if ids is not None and len(ids) > FILTER_IDS_MAX:
                 raise InvalidValue(f"A filter lists at most {FILTER_IDS_MAX} IDs.")
         if self.name_contains is not None and not (
@@ -326,14 +334,28 @@ class SearchFilter:
     @property
     def matches_nothing(self) -> bool:
         """An empty ID list: the search has nothing to look at and the index is not queried."""
-        return (
-            self.document_ids == frozenset()
-            or self.uploader_ids == frozenset()
-            or self.fields_match_nothing
+        return self.selection_empty or self.uploader_ids == frozenset() or self.fields_match_nothing
+
+    @property
+    def selection_empty(self) -> bool:
+        """No document and no chunk is selected."""
+        if self.chunk_ids is None:
+            return self.document_ids == frozenset()
+        return not self.chunk_ids and not self.document_ids
+
+    def selects(self, document_id: UUID, chunk_id: UUID) -> bool:
+        """Whether the document and chunk conditions let the chunk through."""
+        if self.chunk_ids is None:
+            return self.document_ids is None or document_id in self.document_ids
+        return chunk_id in self.chunk_ids or (
+            self.document_ids is not None and document_id in self.document_ids
         )
 
     def min_similarity_above(self, configured: float) -> float:
-        """The requested minimum similarity if it is stricter than ``configured``."""
+        """The requested minimum similarity if it is stricter than ``configured``; no minimum
+        (the lowest cosine similarity) for a chosen selection."""
+        if self.chosen:
+            return -1.0
         if self.min_similarity is None:
             return configured
         return max(configured, self.min_similarity)
@@ -360,6 +382,9 @@ class Ranking:
       ``weight / (rrf_k + rank)`` in every sub-query it appears in; exact-term matches are boosted.
       ``filter_weight`` is for the filter sub-query: the best chunk of each document the filter
       selects, ranked by how many positive terms it contains.
+      ``selection_weight`` is for the selection sub-query of a chosen selection (a context): its
+      text chunks in document order, so every chosen passage is a candidate even if nothing in it
+      matches the question; low, so that matching passages rank first.
     * ``trigram_threshold``: minimum ``word_similarity`` of the query to a chunk for a
       trigram match in the exact-term sub-query; only for queries of at most
       ``trigram_max_query_length`` characters, the identifier-like queries it is meant for.
@@ -372,6 +397,7 @@ class Ranking:
     exact_weight: float = 2.0
     vector_weight: float = 1.0
     filter_weight: float = 1.0
+    selection_weight: float = 0.25
     trigram_threshold: float = 0.6
     trigram_max_query_length: int = 100
 
@@ -413,6 +439,9 @@ class SearchHit:
     uploaded_at: datetime
     template_name: str | None = None
     fields: tuple[HitField, ...] = ()
+    passage_id: UUID | None = None
+    """The chunk of the best passage, which a context can select (ADR-0017, rule 9); ``None``
+    if it is the ``fields`` chunk, which is never a passage."""
 
 
 @dataclass(frozen=True)

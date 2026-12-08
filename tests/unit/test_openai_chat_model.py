@@ -198,3 +198,91 @@ def test_extraction_failures_raise_extraction_model_failed(
         _model(httpx2.MockTransport(handle)).extract(
             EXTRACTION_PROMPT, SCHEMA, max_tokens=10, timeout=30
         )
+
+
+# --- Streaming (ADR-0020) ---------------------------------------------------------------------
+
+
+def _sse(*pieces: object, done: bool = True) -> str:
+    events = [
+        "data: " + json.dumps({"choices": [{"index": 0, "delta": {"role": "assistant"}}]}) + "\n\n"
+    ]
+    for piece in pieces:
+        events.append(
+            "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}) + "\n\n"
+        )
+    events.append(
+        "data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+    )
+    events.append("\n\n")
+    if done:
+        events.append("data: [DONE]\n\n")
+    return "".join(events)
+
+
+def test_a_streamed_answer_arrives_in_pieces() -> None:
+    requests: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            text=": keep-alive\n\n" + _sse("Drei", " Monate", " [1].", None),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    pieces = list(_model(httpx2.MockTransport(handle)).stream(PROMPT, max_tokens=50, timeout=30))
+
+    assert pieces == ["Drei", " Monate", " [1]."]
+    body = json.loads(requests[0].content)
+    assert body["stream"] is True
+    assert body["max_tokens"] == 50
+    assert not {"tools", "functions", "tool_choice"} & set(body)
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (httpx2.Response(503, json={"error": {"message": "Loading model"}}), "responded 503"),
+        (httpx2.Response(200, text=_sse()), "no answer text"),
+        (httpx2.Response(200, text="data: not json\n\n"), "invalid response"),
+    ],
+)
+def test_stream_failures_raise_answer_model_failed_without_content(
+    response: httpx2.Response, message: str
+) -> None:
+    model = _model(httpx2.MockTransport(lambda _: response), api_key=SecretStr(API_KEY))
+
+    with pytest.raises(AnswerModelFailed, match=message) as error:
+        list(model.stream(PROMPT, max_tokens=10, timeout=30))
+
+    assert PASSAGE_TEXT not in str(error.value)
+    assert API_KEY not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("raised", "message"),
+    [
+        (httpx2.ReadTimeout("timed out"), "timeout"),
+        (httpx2.ConnectError("refused"), "cannot be reached"),
+    ],
+)
+def test_stream_transport_errors_raise_answer_model_failed(raised: Exception, message: str) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        raise raised
+
+    with pytest.raises(AnswerModelFailed, match=message):
+        list(_model(httpx2.MockTransport(handle)).stream(PROMPT, max_tokens=10, timeout=30))
+
+
+def test_a_stream_past_its_deadline_raises_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter([0.0, 1.0, 100.0, 200.0])
+    monkeypatch.setattr(
+        "intellidoc_platform.adapters.outbound.answer.openai_chat.time.monotonic",
+        lambda: next(clock),
+    )
+    response = httpx2.Response(200, text=_sse("Drei", " Monate"))
+    model = _model(httpx2.MockTransport(lambda _: response))
+
+    with pytest.raises(AnswerModelFailed, match="timeout"):
+        list(model.stream(PROMPT, max_tokens=10, timeout=30))

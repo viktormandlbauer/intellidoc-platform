@@ -1,8 +1,10 @@
-"""Saved contexts (US-18): a user's selection of documents and questions about it."""
+"""Saved contexts (US-18): a user's selection of documents and passages, and questions about
+it."""
 
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response, status
+from fastapi.responses import StreamingResponse
 
 from intellidoc_platform.adapters.inbound.http.dependencies import CurrentPrincipal, Services
 from intellidoc_platform.adapters.inbound.http.errors import error_responses
@@ -15,6 +17,7 @@ from intellidoc_platform.adapters.inbound.http.schemas import (
     ContextResponse,
     ContextUpdate,
 )
+from intellidoc_platform.adapters.inbound.http.streaming import STREAM_RESPONSE, event_stream
 
 router = APIRouter(prefix="/contexts", tags=["contexts"])
 
@@ -123,6 +126,38 @@ def remove_context_document(
     return ContextResponse.from_view(view)
 
 
+@router.put(
+    "/{context_id}/passages/{passage_id}",
+    summary="Add a single passage to a context",
+    responses=error_responses(401, 404, 409, 422),
+)
+def add_context_passage(
+    context_id: UUID, passage_id: UUID, principal: CurrentPrincipal, services: Services
+) -> ContextResponse:
+    """Selects one passage (a search hit's `passage_id`) of a document the caller may read,
+    without the rest of the document; selecting it again changes nothing (REQ-CTX-5). Questions
+    about the context then also search this passage. 404 if the passage does not exist or the
+    caller cannot read its document, 409 if the context holds 100 passages already. A passage
+    goes away when its document is processed again.
+    """
+    view = services.contexts.add_passage(principal, context_id, passage_id)
+    return ContextResponse.from_view(view)
+
+
+@router.delete(
+    "/{context_id}/passages/{passage_id}",
+    summary="Remove a single passage from a context",
+    responses=error_responses(401, 404, 422),
+)
+def remove_context_passage(
+    context_id: UUID, passage_id: UUID, principal: CurrentPrincipal, services: Services
+) -> ContextResponse:
+    """Removes the passage from the selection; removing one that is not selected changes
+    nothing. Returns the context."""
+    view = services.contexts.remove_passage(principal, context_id, passage_id)
+    return ContextResponse.from_view(view)
+
+
 @router.post(
     "/{context_id}/answers",
     summary="Ask a question about a context",
@@ -131,9 +166,27 @@ def remove_context_document(
 def ask_context(
     context_id: UUID, body: ContextQuestion, principal: CurrentPrincipal, services: Services
 ) -> AnswerResponse:
-    """A generated answer from the context's documents only, with a source for every passage
-    (REQ-CTX-4). Retrieval, relevance rule and limits are those of `/answers`: only passages of
+    """A generated answer from the context's documents and passages only, with a source for
+    every passage (REQ-CTX-4, REQ-CTX-5). Retrieval, relevance rule, limits and follow-up
+    questions (`history`) are those of `/answers`: only selected passages and passages of
     selected documents the caller may currently search are used, and without a relevant one no
     answer is available (`answered` false). 503 as for `/answers`.
     """
-    return AnswerResponse.from_result(services.contexts.ask(principal, context_id, body.question))
+    result = services.contexts.ask(principal, context_id, body.question, body.turns())
+    return AnswerResponse.from_result(result)
+
+
+@router.post(
+    "/{context_id}/answers/stream",
+    summary="Ask a question about a context, streaming the answer",
+    response_class=StreamingResponse,
+    responses={**STREAM_RESPONSE, **error_responses(401, 404, 422, 503)},
+)
+def ask_context_stream(
+    context_id: UUID, body: ContextQuestion, principal: CurrentPrincipal, services: Services
+) -> StreamingResponse:
+    """The answer of `/contexts/{context_id}/answers` as the server-sent events of
+    `/answers/stream` (ADR-0020)."""
+    return event_stream(
+        services.contexts.ask_stream(principal, context_id, body.question, body.turns())
+    )
