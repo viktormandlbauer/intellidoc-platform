@@ -45,7 +45,7 @@ Details:
   A message is current only while its generation equals the document's; older messages are dropped by the claim and ignored by the dead-letter consumer, so a stale message can neither start nor fail a document that was enqueued again.
 * **Queue:** one durable quorum queue `document.process` with persistent messages `{document_id, enqueue_generation}`.
   Its delivery limit (configurable) dead-letters a message that is redelivered too often without acknowledgement, e.g. because the worker crashes before it claims the document.
-  A dead-letter consumer in the worker sets such a document to `failed` with step `deliver`, if it is still `pending` and the message's generation is current (REQ-ING-2).
+  A dead-letter consumer in the worker sets such a document to `failed` with step `deliver`, if the document and its repository are active, the document is still `pending` and the message's generation is current (REQ-ING-2).
 * **Delivery guarantee:** at least once; every step below is safe to repeat.
 * **Claim:** the worker claims a document with one conditional update that sets status `processing`, increments `processing_attempt`, sets `processing_started_at` and the current step `extract`, and succeeds only if the document and its repository are active, the status is `pending` and the message's generation is current.
   If no row is updated – another worker holds the document, it is already finished, it is inactive, or the message is from an older generation – the message is acknowledged and dropped.
@@ -59,7 +59,7 @@ Details:
   When `recovery_count` reaches a configurable maximum (default 3), the document is set to `failed` instead, with the recorded step and the message "processing interrupted repeatedly", so a document that crashes the worker every time cannot loop forever.
   Upload and retry start with `recovery_count` 0; `processing_attempt` is never reset, because it is the fencing number.
   Sweeps in several workers may overlap; each reset is a conditional update and happens once.
-* **Inactive documents:** claim, sweep and indexing ([ADR-0009](0009-use-postgresql-with-pgvector-as-search-index.md)) act only on active documents in active repositories (REQ-DOC-7).
+* **Inactive documents:** claim, sweep, dead-letter consumer and indexing ([ADR-0009](0009-use-postgresql-with-pgvector-as-search-index.md)) act only on active documents in active repositories (REQ-DOC-7).
   A document deactivated during processing is never set to `indexed`: the worker checks at each step boundary and at the latest in the indexing transaction, writes nothing, acknowledges the message and leaves the status unchanged.
   Reactivation is out of scope (`mvp.md` §5), so the status of an inactive document is frozen and is not shown by any endpoint.
 
@@ -83,6 +83,7 @@ Details:
 * Test: a stub parser that crashes the worker on every attempt leaves the document `failed` after the maximum number of recoveries, with the recorded step.
 * Test: a document deactivated while it is processed never becomes searchable, and its message is acknowledged.
 * Test: a message that reaches the delivery limit before any claim sets its `pending` document to `failed` with step `deliver`.
+* Test: a dead-lettered message leaves a `pending` document unchanged if the document or its repository is inactive.
 * Test: a dead-lettered or redelivered message of an older generation leaves a document that was enqueued again unchanged, and the message of the current generation processes it.
 
 ## Pros and Cons of the Options

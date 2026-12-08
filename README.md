@@ -23,7 +23,7 @@ Models run locally by default. An optional external answer provider requires a G
 | [MVP](docs/mvp.md) | Scope, demo, and implementation plan |
 | [Requirements](docs/requirements.md) | User stories, acceptance criteria, and performance targets |
 | [Architecture](docs/architecture.md) | System context, containers, and design trade-offs |
-| [Diagrams](diagrams/use-case.md) | MVP use cases. See also the [sequences](diagrams/sequence.md) and [ERD](diagrams/erd.md); the component diagrams are in the [architecture](docs/architecture.md#4-level-3--components). |
+| [Diagrams](diagrams/use-case.md) | MVP use cases. See also the [sequences](diagrams/sequence.md), [processing status](diagrams/state.md) and [ERD](diagrams/erd.md); the component diagrams are in the [architecture](docs/architecture.md#4-level-3--components). |
 | [Architecture decisions](docs/adr/README.md) | Decisions and alternatives |
 | [Contributing](CONTRIBUTING.md) | Repository layout, tooling, and conventions |
 | [AI usage](docs/ai-usage.md) | Prompts, results, and team review |

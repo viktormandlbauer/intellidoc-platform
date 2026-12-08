@@ -232,7 +232,7 @@ sequenceDiagram
     end
 
     MQ->>D: Job dead-lettered after the delivery limit
-    D->>PG: failed, step deliver, only if still pending and generation current
+    D->>PG: failed, step deliver, only if still pending, generation current,<br/>document and repository active
     D->>MQ: Ack
 ```
 
