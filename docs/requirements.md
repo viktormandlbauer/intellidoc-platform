@@ -149,7 +149,7 @@ All acceptance criteria start from the following base state, unless their **Give
 
 > As a **Reader**, I want to search all my repositories with a natural-language query or an exact term, so that I find documents without knowing their name or location.
 
-**Requirements:** REQ-REP-3, REQ-SRCH-1, REQ-SRCH-2, REQ-SRCH-3, REQ-SRCH-4
+**Requirements:** REQ-REP-3, REQ-SRCH-1, REQ-SRCH-2, REQ-SRCH-3, REQ-SRCH-4, REQ-SRCH-6
 
 | ID | Acceptance criterion |
 |---|---|
@@ -159,6 +159,7 @@ All acceptance criteria start from the following base state, unless their **Give
 | AC-7.4 | **When** carol restricts the search to R1, **then** only hits from R1 are returned. |
 | AC-7.5 | **Given** a document with status `pending`, `processing` or `failed` contains "2024-117", **when** carol searches "2024-117", **then** that document is not among the hits. |
 | AC-7.6 | **Given** D1 contains "2024-117" on several pages, **when** carol searches "2024-117", **then** D1 appears exactly once among the hits. |
+| AC-7.7 | **Given** another document in R1 contains "Rechnung", "2024-117" and "Entwurf", **when** carol searches with the filter ("Rechnung" OR "Rahmenvertrag") AND "2024-117" AND NOT "Entwurf" and no query, **then** D1 is among the hits and that document is not. |
 
 #### US-8 – Permission-safe search `M`
 
@@ -259,11 +260,12 @@ All acceptance criteria start from the following base state, unless their **Give
 
 ### 4.5 Search
 
-- **REQ-SRCH-1** [M] (US-7) The API shall accept a free-text query (1–500 characters) and search all repositories accessible to the Principal (REQ-ACL-5), optionally restricted to a list of repository IDs.
+- **REQ-SRCH-1** [M] (US-7) The API shall accept a free-text query (1–500 characters), a boolean filter (REQ-SRCH-6) or both, and search all repositories accessible to the Principal (REQ-ACL-5), optionally restricted to a list of repository IDs.
 - **REQ-SRCH-2** [M] (US-7) The system shall combine lexical (keyword) and semantic (embedding) matching in one ranked result list.
 - **REQ-SRCH-3** [M] (US-7) Each hit shall represent one document and contain document ID and name, repository ID and name, and the page number and a text excerpt of its best-matching passage. A document shall appear at most once in a result list. Hits shall be ordered by relevance and paginated (default 10 per page), and the response shall state the total number of hits.
 - **REQ-SRCH-4** [M] (US-7) For queries consisting of an identifier-like term (e.g. a contract number or name), the document containing that term shall rank within the first 10 hits. The share of exact-term queries of the evaluation set for which this must hold is the exact-term target of NFR-3.
 - **REQ-SRCH-5** [S] (US-7) The system shall support documents and queries in German and English, including queries in one language matching documents in the other (semantic part).
+- **REQ-SRCH-6** [S] (US-7) The API shall accept a boolean filter of terms combined with AND, OR and NOT and nested in groups (at most 6 levels and 20 terms, each 1–200 characters). A term holds for a document if one of its passages contains it as a phrase, in the passage's language or word for word; the filter is evaluated per document, so terms combined with AND may be on different pages. Only documents for which the filter holds are hits; a query, if given, ranks them, otherwise they are ranked by the number of filter terms in their best passage.
 
 ### 4.6 Answers
 

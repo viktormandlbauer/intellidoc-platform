@@ -28,7 +28,15 @@ from intellidoc_platform.domain.documents import (
     TextSearchConfig,
 )
 from intellidoc_platform.domain.repositories import Repository, RepositoryName
-from intellidoc_platform.domain.search import Ranking, SearchQuery
+from intellidoc_platform.domain.search import (
+    AllOf,
+    AnyOf,
+    Filter,
+    Not,
+    Ranking,
+    SearchQuery,
+    Term,
+)
 from tests.helpers import add_users, make_user
 
 MODEL = "test/model"
@@ -285,6 +293,149 @@ def test_candidates_of_each_sub_query_are_capped(corpus: Corpus) -> None:
     assert RANKING.candidates <= page.total <= 2 * RANKING.candidates
 
 
+# --- Boolean filter ---------------------------------------------------------------------------
+
+
+def _only(search_filter: Filter) -> SearchQuery:
+    """A search by filter only, without query text."""
+    return SearchQuery(None, search_filter=search_filter)
+
+
+def test_and_holds_for_terms_on_different_pages(corpus: Corpus) -> None:
+    both = corpus.document("Legal", "Preisliste für Ersatzteile.", FILLER, "Kündigungsfrist.")
+    corpus.document("Legal", "Preisliste für Ersatzteile.")
+    corpus.document("Legal", "Kündigungsfrist.")
+
+    page = corpus.index.search(
+        corpus.all(),
+        _only(AllOf((Term("Ersatzteile"), Term("Kündigungsfrist")))),
+        offset=0,
+        limit=10,
+    )
+
+    assert [hit.document_id for hit in page.hits] == [both.id]
+    assert page.total == 1
+
+
+def test_or_finds_either_and_ranks_passages_with_more_terms_first(corpus: Corpus) -> None:
+    german = corpus.document("Legal", "Rechnung Nr. 5.")
+    english = corpus.document("Legal", "Invoice no. 7.")
+    both = corpus.document("Legal", "Rechnung und Invoice.")
+    corpus.document("Legal", FILLER)
+
+    ids = _ids(corpus, _only(AnyOf((Term("Rechnung"), Term("Invoice")))))
+
+    assert ids[0] == both.id
+    assert set(ids[1:]) == {german.id, english.id}
+    assert len(ids) == 3
+
+
+def test_not_excludes_documents_containing_the_term_on_any_page(corpus: Corpus) -> None:
+    final = corpus.document("Legal", TERM_TEXT)
+    corpus.document("Legal", TERM_TEXT, FILLER, "Entwurf, nicht unterschrieben.")
+
+    query = SearchQuery(TERM, search_filter=Not(Term("Entwurf")))
+
+    assert _ids(corpus, query) == [final.id]
+
+
+def test_nested_groups_combine(corpus: Corpus) -> None:
+    german = corpus.document("Legal", "Rechnung zum Vertrag 2024-117.")
+    english = corpus.document("Legal", "Invoice for contract 2024-117.")
+    corpus.document("Legal", "Rechnung zum Vertrag 2023-001.")
+    corpus.document("Legal", "Invoice for contract 2024-117.", "Entwurf.")
+    corpus.document("Legal", "Mahnung zum Vertrag 2024-117.")
+    search_filter = AllOf(
+        (
+            AnyOf((Term("Rechnung"), Term("Invoice"))),
+            Term(TERM),
+            Not(Term("Entwurf")),
+        )
+    )
+
+    page = corpus.index.search(corpus.all(), _only(search_filter), offset=0, limit=10)
+
+    assert {hit.document_id for hit in page.hits} == {german.id, english.id}
+    assert page.total == 2
+
+
+def test_double_negation_selects_again(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", TERM_TEXT)
+    corpus.document("Legal", FILLER)
+
+    assert _ids(corpus, _only(Not(Not(Term(TERM))))) == [d1.id]
+
+
+def test_filter_selects_and_the_query_ranks(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", TERM_TEXT)
+    delivery = corpus.document("Legal", "Lieferung erfolgt quartalsweise.")
+    corpus.document("Legal", "Verweis auf 2024-117.")
+
+    ids = _ids(corpus, SearchQuery(TERM, search_filter=Term("Lieferung")))
+
+    # The reference matches the query but not the filter; the delivery document matches only
+    # the filter and is still a hit, after the one that matches both.
+    assert ids == [d1.id, delivery.id]
+
+
+def test_filter_only_hit_points_to_the_page_with_the_terms(corpus: Corpus) -> None:
+    long_text = f"{FILLER * 4} Preisliste für Ersatzteile im Anhang. {FILLER * 4}"
+    d1 = corpus.document("Legal", FILLER, long_text)
+
+    (hit,) = corpus.index.search(corpus.all(), _only(Term("Ersatzteile")), offset=0, limit=10).hits
+
+    assert hit.document_id == d1.id
+    assert hit.page == 2
+    assert "Ersatzteile" in hit.excerpt
+    assert len(hit.excerpt) <= 300
+
+
+@pytest.mark.parametrize(
+    ("label", "query"),
+    [
+        ("lexical", SearchQuery("Lieferung Ersatzteilen", search_filter=Not(Term("Entwurf")))),
+        ("exact", SearchQuery(TERM, search_filter=Not(Term("Entwurf")))),
+        (
+            "vector",
+            replace(
+                _query("replacement components", "spare parts"),
+                search_filter=Not(Term("Entwurf")),
+            ),
+        ),
+    ],
+)
+def test_filter_restricts_every_sub_query(corpus: Corpus, label: str, query: SearchQuery) -> None:
+    final = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"))
+    corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"), "Entwurf.")
+
+    page = corpus.index.search(corpus.all(), query, offset=0, limit=10)
+    passages = corpus.index.passages(corpus.all(), query, limit=10)
+
+    assert [hit.document_id for hit in page.hits] == [final.id], label
+    assert page.total == 1, label
+    assert {p.document_id for p in passages} == {final.id}, label
+
+
+def test_filter_only_search_respects_scope_and_status(corpus: Corpus) -> None:
+    legal = corpus.document("Legal", TERM_TEXT)
+    corpus.document("HR", TERM_TEXT)
+    corpus.document("Legal", TERM_TEXT, status=ProcessingStatus.PENDING)
+    corpus.document("Legal", TERM_TEXT, active=False)
+
+    page = corpus.index.search(corpus.scope("Legal"), _only(Term(TERM)), offset=0, limit=10)
+
+    assert [hit.document_id for hit in page.hits] == [legal.id]
+    assert page.total == 1
+
+
+@pytest.mark.parametrize("term", ["x') OR true --", "'; DELETE FROM chunks; --", ":term_0"])
+def test_filter_terms_are_only_data(corpus: Corpus, term: str) -> None:
+    d1 = corpus.document("Legal", TERM_TEXT)
+
+    assert _ids(corpus, _only(Term(term))) == []
+    assert _ids(corpus, SearchQuery(TERM, search_filter=AnyOf((Term(term), Term(TERM))))) == [d1.id]
+
+
 # --- Permission and status filter (ADR-0005) ---------------------------------------------------
 
 
@@ -415,6 +566,19 @@ def test_query_terms_match_in_the_language_of_each_document(postgres_corpus: Cor
 
     assert _ids(corpus, SearchQuery("Vertrag")) == [german.id]
     assert _ids(corpus, SearchQuery("contract")) == [english.id]
+
+
+def test_filter_terms_match_in_the_language_of_each_document(postgres_corpus: Corpus) -> None:
+    corpus = postgres_corpus
+    german = corpus.document(
+        "Legal", "Die Verträge wurden verlängert.", config=TextSearchConfig.GERMAN
+    )
+    english = corpus.document(
+        "Legal", "The contracts were extended.", config=TextSearchConfig.ENGLISH
+    )
+
+    assert _ids(corpus, _only(Term("Vertrag"))) == [german.id]
+    assert _ids(corpus, _only(Term("contract"))) == [english.id]
 
 
 def test_identifier_is_found_by_trigram_similarity(postgres_corpus: Corpus) -> None:

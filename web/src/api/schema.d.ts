@@ -342,6 +342,9 @@ export interface paths {
          *     repositories cannot be read, 503 and nothing is searched. If the embedding service does not
          *     answer in time, the search runs on keywords and exact terms only and `semantic` is false.
          *
+         *     `filter` narrows the hits with a boolean expression of terms, built from nested `and`, `or`
+         *     and `not` blocks; it is evaluated per document. With a filter the query may be left out.
+         *
          *     The query is sent in the body, not in the URL, so it does not end up in access logs.
          */
         post: operations["search_api_v1_search_post"];
@@ -388,6 +391,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AndFilter
+         * @description Documents for which every operand holds.
+         */
+        AndFilter: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "and";
+            /** Operands */
+            operands: (components["schemas"]["TermFilter"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"])[];
+        };
         /**
          * AnswerRequest
          * @description A question about the documents of all repositories the Principal may search, or of the
@@ -600,6 +616,32 @@ export interface components {
             role: components["schemas"]["Role"];
         };
         /**
+         * NotFilter
+         * @description Documents for which the operand does not hold.
+         */
+        NotFilter: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "not";
+            /** Operand */
+            operand: components["schemas"]["TermFilter"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"];
+        };
+        /**
+         * OrFilter
+         * @description Documents for which at least one operand holds.
+         */
+        OrFilter: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "or";
+            /** Operands */
+            operands: (components["schemas"]["TermFilter"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"])[];
+        };
+        /**
          * ProcessingStatus
          * @description Processing status of a document (REQ-ING-2).
          * @enum {string}
@@ -693,10 +735,44 @@ export interface components {
         SearchRequest: {
             /**
              * Query
-             * @description Free text or an exact term, e.g. a contract number (REQ-SRCH-1)
+             * @description Free text or an exact term, e.g. a contract number (REQ-SRCH-1); ranks the hits. May be left out if `filter` is given.
              * @example 2024-117
              */
-            query: string;
+            query?: string | null;
+            /**
+             * Filter
+             * @description Only documents for which this boolean expression holds are hits. Blocks of type `term`, `and`, `or` and `not`, nested up to 6 levels with at most 20 terms. A term holds for a document if one of its passages contains it as a phrase; `and` holds even if its terms are on different pages. Without `query`, the filter needs a term that is not negated, and the hits are ranked by how many of its terms the best passage contains.
+             * @example {
+             *       "operands": [
+             *         {
+             *           "operands": [
+             *             {
+             *               "text": "Rechnung",
+             *               "type": "term"
+             *             },
+             *             {
+             *               "text": "invoice",
+             *               "type": "term"
+             *             }
+             *           ],
+             *           "type": "or"
+             *         },
+             *         {
+             *           "text": "2024-117",
+             *           "type": "term"
+             *         },
+             *         {
+             *           "operand": {
+             *             "text": "Entwurf",
+             *             "type": "term"
+             *           },
+             *           "type": "not"
+             *         }
+             *       ],
+             *       "type": "and"
+             *     }
+             */
+            filter?: (components["schemas"]["TermFilter"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"]) | null;
             /**
              * Repository Ids
              * @description Restrict the search to these repositories; 404 if the Principal has no role in one of them. Left out: all repositories the Principal may search.
@@ -733,9 +809,25 @@ export interface components {
             limit: number;
             /**
              * Semantic
-             * @description false if the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009)
+             * @description false if the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009); also false for a search by filter only
              */
             semantic: boolean;
+        };
+        /**
+         * TermFilter
+         * @description Documents with a chunk that contains the text as a phrase (stemmed or word for word).
+         */
+        TermFilter: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "term";
+            /**
+             * Text
+             * @example 2024-117
+             */
+            text: string;
         };
         /** TokenResponse */
         TokenResponse: {

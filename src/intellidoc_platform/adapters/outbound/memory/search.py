@@ -6,7 +6,10 @@ contract (scope, status filter, fusion, one hit per document) but not on linguis
 * language sub-query: every word of the query occurs in the chunk (no stemming, no stop words);
 * exact-term sub-query: the query's words occur in the chunk as a contiguous phrase (no trigram
   match);
-* vector sub-query: dot product of unit vectors, only chunks of the configured model.
+* vector sub-query: dot product of unit vectors, only chunks of the configured model;
+* filter: a term holds for a chunk if its words occur in the chunk as a contiguous phrase; the
+  filter sub-query ranks the best chunk of each selected document by its number of positive
+  terms.
 
 ``available = False`` simulates an unreachable index; ``calls`` counts queries.
 """
@@ -23,13 +26,20 @@ from intellidoc_platform.domain.documents import Chunk, Document, Embedding, Pro
 from intellidoc_platform.domain.errors import ServiceUnavailable
 from intellidoc_platform.domain.repositories import Repository
 from intellidoc_platform.domain.search import (
+    AllOf,
+    AnyOf,
+    Filter,
     HitPage,
+    Not,
     Passage,
     Ranking,
     SearchHit,
     SearchQuery,
+    Term,
     excerpt,
 )
+
+_Candidate = tuple[Chunk, Document, Repository]
 
 
 def _words(text: str) -> list[str]:
@@ -75,7 +85,7 @@ class InMemorySearchIndex:
                 repository_id=f.repository.id,
                 repository_name=f.repository.name.value,
                 page=f.chunk.page,
-                excerpt=excerpt(f.chunk.text, query.text),
+                excerpt=excerpt(f.chunk.text, query.anchor),
                 score=f.score,
             )
             for f in ordered[offset : offset + limit]
@@ -106,7 +116,12 @@ class InMemorySearchIndex:
             raise ServiceUnavailable("The search index cannot be reached.")
         candidates = list(self._candidates(scope))
         ranking = self._ranking
-        words = _words(query.text)
+        filter_ranked: list[Chunk] = []
+        if query.search_filter is not None:
+            candidates, filter_ranked = _apply_filter(
+                candidates, query.search_filter, query.positive_terms
+            )
+        words = _words(query.text or "")
         scores: dict[UUID, float] = defaultdict(float)
         exact: set[UUID] = set()
 
@@ -125,6 +140,8 @@ class InMemorySearchIndex:
         phrase = [c for c, _, _ in candidates if words and _contains(_words(c.text), words)]
         exact.update(c.id for c in phrase)
         add(sorted(phrase, key=lambda c: str(c.id)), ranking.exact_weight)
+
+        add(filter_ranked, ranking.filter_weight)
 
         similarities: dict[UUID, float] = {}
         if query.vector is not None:
@@ -154,7 +171,7 @@ class InMemorySearchIndex:
             if chunk.id in scores
         ]
 
-    def _candidates(self, scope: RepositoryScope) -> Iterable[tuple[Chunk, Document, Repository]]:
+    def _candidates(self, scope: RepositoryScope) -> Iterable[_Candidate]:
         """Chunks of active, indexed documents in active repositories of the scope."""
         with self._store.commit_lock:
             documents = dict(self._store.documents)
@@ -178,6 +195,48 @@ class InMemorySearchIndex:
         if chunk.embedding is None or chunk.embedding_model != self._embedding_model:
             return None
         return sum(a * b for a, b in zip(chunk.embedding, vector, strict=True))
+
+
+def _apply_filter(
+    candidates: list[_Candidate], search_filter: Filter, positive: list[str]
+) -> tuple[list[_Candidate], list[Chunk]]:
+    """The candidates of the documents the filter holds for, and the filter sub-query.
+
+    The filter is evaluated per document: a term holds if any chunk of the document contains it.
+    The sub-query has the best chunk of each selected document with at least one positive term,
+    ranked by the number of positive terms in it, then by document ID.
+    """
+    by_document: dict[UUID, list[Chunk]] = defaultdict(list)
+    for chunk, document, _ in candidates:
+        by_document[document.id].append(chunk)
+    chunk_words = {chunk.id: _words(chunk.text) for chunk, _, _ in candidates}
+
+    def holds(node: Filter, chunks: list[Chunk]) -> bool:
+        match node:
+            case Term(text):
+                return any(_contains(chunk_words[c.id], _words(text)) for c in chunks)
+            case AllOf(operands):
+                return all(holds(operand, chunks) for operand in operands)
+            case AnyOf(operands):
+                return any(holds(operand, chunks) for operand in operands)
+            case Not(operand):
+                return not holds(operand, chunks)
+
+    selected = {
+        document_id for document_id, chunks in by_document.items() if holds(search_filter, chunks)
+    }
+    best: list[tuple[int, UUID, Chunk]] = []
+    for document_id in selected:
+        counted = [
+            (sum(_contains(chunk_words[c.id], _words(t)) for t in positive), c)
+            for c in by_document[document_id]
+        ]
+        count, chunk = min(counted, key=lambda item: (-item[0], item[1].seq))
+        if count > 0:
+            best.append((count, document_id, chunk))
+    best.sort(key=lambda item: (-item[0], str(item[1])))
+    kept = [item for item in candidates if item[1].id in selected]
+    return kept, [chunk for _, _, chunk in best]
 
 
 def _contains(words: list[str], phrase: list[str]) -> bool:

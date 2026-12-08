@@ -15,13 +15,21 @@ import {
   Textarea,
   Title,
 } from '@mantine/core'
-import { IconAlertTriangle, IconFileText, IconMessageQuestion, IconSearch } from '@tabler/icons-react'
+import {
+  IconAlertTriangle,
+  IconFileText,
+  IconFilter,
+  IconMessageQuestion,
+  IconSearch,
+} from '@tabler/icons-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { api, errorMessage, unwrap, type AnswerResponse, type SearchHit } from '../api/client'
 import { useRepositories } from '../api/queries'
+import { QueryBuilder } from '../components/QueryBuilder'
 import { documentViewerPath } from '../paths'
+import { describeFilter, newGroup, searchProblem, toApiFilter, type ApiFilter, type GroupBlock } from '../search/filter'
 
 const PAGE_SIZE = 10
 const MAX_TEXT = 500
@@ -71,19 +79,31 @@ function scope(repositoryIds: string[]): string[] | undefined {
   return repositoryIds.length > 0 ? repositoryIds : undefined
 }
 
+interface SubmittedSearch {
+  query: string | null
+  filter: ApiFilter | null
+}
+
 function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
   const [input, setInput] = useState('')
-  const [query, setQuery] = useState<string | null>(null)
+  const [builderOpen, setBuilderOpen] = useState(false)
+  const [builder, setBuilder] = useState<GroupBlock>(() => newGroup('and'))
+  const [submitted, setSubmitted] = useState<SubmittedSearch | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
   const [page, setPage] = useState(1)
 
+  // The filter as it would be sent, recomputed on every change of the builder.
+  const filter = useMemo(() => (builderOpen ? toApiFilter(builder) : null), [builderOpen, builder])
+
   const search = useQuery({
-    queryKey: ['search', query, repositoryIds, page],
-    enabled: query !== null,
+    queryKey: ['search', submitted, repositoryIds, page],
+    enabled: submitted !== null,
     queryFn: async () =>
       unwrap(
         await api.POST('/api/v1/search', {
           body: {
-            query: query!,
+            query: submitted!.query ?? undefined,
+            filter: submitted!.filter ?? undefined,
             repository_ids: scope(repositoryIds),
             offset: (page - 1) * PAGE_SIZE,
             limit: PAGE_SIZE,
@@ -95,9 +115,13 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
   function submit(event: React.FormEvent) {
     event.preventDefault()
     const trimmed = input.trim()
-    if (trimmed === '') return
+    const query = trimmed === '' ? null : trimmed
+    const reason = searchProblem(query, filter)
+    // An empty form is not an error worth showing; only an unusable filter is.
+    setProblem(query === null && filter === null ? null : reason)
+    if (reason !== null) return
     setPage(1)
-    setQuery(trimmed)
+    setSubmitted({ query, filter })
   }
 
   const totalPages = search.data ? Math.ceil(search.data.total / PAGE_SIZE) : 0
@@ -105,22 +129,59 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
   return (
     <Stack>
       <form onSubmit={submit}>
-        <Group align="flex-end">
-          <TextInput
-            flex={1}
-            label="Search"
-            placeholder="Words, a phrase or an exact term such as a contract number"
-            value={input}
-            onChange={(event) => setInput(event.currentTarget.value)}
-            maxLength={MAX_TEXT}
-            leftSection={<IconSearch size={16} />}
-          />
-          <Button type="submit" loading={search.isFetching}>
-            Search
-          </Button>
-        </Group>
+        <Stack>
+          <Group align="flex-end">
+            <TextInput
+              flex={1}
+              label="Search"
+              placeholder={
+                builderOpen
+                  ? 'Optional with a filter: ranks the documents the filter selects'
+                  : 'Words, a phrase or an exact term such as a contract number'
+              }
+              value={input}
+              onChange={(event) => setInput(event.currentTarget.value)}
+              maxLength={MAX_TEXT}
+              leftSection={<IconSearch size={16} />}
+            />
+            <Button
+              variant={builderOpen ? 'light' : 'default'}
+              leftSection={<IconFilter size={16} />}
+              onClick={() => setBuilderOpen((open) => !open)}
+              aria-expanded={builderOpen}
+            >
+              Filter
+            </Button>
+            <Button type="submit" loading={search.isFetching}>
+              Search
+            </Button>
+          </Group>
+          {/* The builder's state lives here, so closing and reopening it keeps the blocks. */}
+          {builderOpen && (
+            <Stack gap="xs">
+              <QueryBuilder value={builder} onChange={setBuilder} />
+              <Group justify="space-between" wrap="nowrap" align="flex-start">
+                <Text size="sm" c="dimmed" data-testid="filter-preview">
+                  {filter === null
+                    ? 'Add terms to narrow the search. A term matches documents containing it as a phrase; AND also holds for terms on different pages.'
+                    : `Only documents matching: ${describeFilter(filter)}`}
+                </Text>
+                <Button
+                  size="compact-sm"
+                  variant="subtle"
+                  color="gray"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => setBuilder(newGroup('and'))}
+                >
+                  Clear
+                </Button>
+              </Group>
+            </Stack>
+          )}
+        </Stack>
       </form>
 
+      {problem && <Alert color="orange">{problem}</Alert>}
       {search.isError && <Alert color="red">{errorMessage(search.error)}</Alert>}
 
       {search.data && (
@@ -129,7 +190,8 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
             <Text size="sm" c="dimmed">
               {search.data.total === 1 ? '1 document' : `${search.data.total} documents`}
             </Text>
-            {!search.data.semantic && <KeywordOnlyBadge />}
+            {/* A search by filter only never runs the semantic part; that is not a fallback. */}
+            {!search.data.semantic && submitted?.query != null && <KeywordOnlyBadge />}
           </Group>
           {search.data.items.map((hit) => (
             <SearchHitCard key={hit.document_id} hit={hit} />
