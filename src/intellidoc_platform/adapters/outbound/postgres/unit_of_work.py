@@ -29,6 +29,10 @@ from intellidoc_platform.adapters.outbound.postgres.documents import (
     PostgresOutboxRepository,
     PostgresRepositoryCatalog,
 )
+from intellidoc_platform.adapters.outbound.postgres.extraction import (
+    PostgresExtractionRepository,
+    PostgresTemplateRepository,
+)
 from intellidoc_platform.adapters.outbound.postgres.tables import USERNAME_UNIQUE_INDEX, users
 from intellidoc_platform.application.ports import CommitOutcomeUnknown
 from intellidoc_platform.domain.errors import UsernameTaken
@@ -162,6 +166,8 @@ class _Repositories:
         self.outbox = PostgresOutboxRepository(connection)
         self.chunks = PostgresChunkRepository(connection)
         self.contexts = PostgresContextRepository(connection)
+        self.templates = PostgresTemplateRepository(connection)
+        self.extractions = PostgresExtractionRepository(connection)
 
 
 class PostgresUnitOfWork:
@@ -198,6 +204,14 @@ class PostgresUnitOfWork:
     @property
     def contexts(self) -> PostgresContextRepository:
         return self._active().contexts
+
+    @property
+    def templates(self) -> PostgresTemplateRepository:
+        return self._active().templates
+
+    @property
+    def extractions(self) -> PostgresExtractionRepository:
+        return self._active().extractions
 
     def _active(self) -> _Repositories:
         if self._repos is None:

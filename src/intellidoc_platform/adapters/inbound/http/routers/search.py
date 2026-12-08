@@ -34,6 +34,10 @@ def search(body: SearchRequest, principal: CurrentPrincipal, services: Services)
     `and`, `or` and `not` blocks; it is evaluated per document. With a filter the query may be
     left out. Both kinds of filter can be combined; a hit must satisfy both.
 
+    `fields` narrows the hits by values extracted with templates (REQ-SRCH-10), `field_facets`
+    counts the hits per value of a field (REQ-SRCH-11) and `order` sorts them by a field
+    (REQ-SRCH-12). Every hit lists its document's template and values (REQ-SRCH-13).
+
     The query is sent in the body, not in the URL, so it does not end up in access logs.
     """
     result = services.search.search(
@@ -44,5 +48,6 @@ def search(body: SearchRequest, principal: CurrentPrincipal, services: Services)
         offset=body.offset,
         limit=body.limit,
         filter_by=None if body.filter is None else body.filter.to_domain(),
+        fields=body.field_request(),
     )
     return SearchResponse.from_result(result)

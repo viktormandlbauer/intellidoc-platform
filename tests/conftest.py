@@ -40,7 +40,8 @@ def clean_postgres(postgres_engine: Engine) -> Engine:
         connection.execute(
             text(
                 "TRUNCATE users, repositories, repository_memberships, documents, outbox_jobs,"
-                " chunks, system_settings, contexts, context_documents"
+                " chunks, system_settings, contexts, context_documents, extraction_templates,"
+                " repository_templates, document_extractions, field_values"
             )
         )
         # The settings as the migration leaves them (v0005).

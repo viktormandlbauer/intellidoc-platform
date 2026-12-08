@@ -21,7 +21,7 @@ from intellidoc_platform.adapters.outbound.queue.rabbitmq import (
     encode_job,
 )
 from intellidoc_platform.application.ports import JobPublisher, PublishFailed
-from intellidoc_platform.domain.documents import ProcessingJob
+from intellidoc_platform.domain.documents import JobKind, ProcessingJob
 
 
 @dataclass
@@ -106,6 +106,11 @@ def test_the_message_format_round_trips_and_rejects_malformed_messages() -> None
     job = ProcessingJob(uuid4(), 7)
 
     assert decode_job(encode_job(job)) == job
+    extract = ProcessingJob(uuid4(), 2, JobKind.EXTRACT)
+    assert decode_job(encode_job(extract)) == extract
+    # Messages published before job kinds existed are processing jobs (ADR-0019).
+    legacy = json.dumps({"document_id": str(job.document_id), "enqueue_generation": 7})
+    assert decode_job(legacy.encode()) == job
     for body in [
         b"not json",
         b"[]",
@@ -113,6 +118,7 @@ def test_the_message_format_round_trips_and_rejects_malformed_messages() -> None
         json.dumps({"document_id": str(uuid4()), "enqueue_generation": 0}).encode(),
         json.dumps({"document_id": str(uuid4()), "enqueue_generation": True}).encode(),
         json.dumps({"document_id": str(uuid4())}).encode(),
+        json.dumps({"document_id": str(uuid4()), "enqueue_generation": 1, "kind": "x"}).encode(),
     ]:
         with pytest.raises(ValueError, match="malformed processing job"):
             decode_job(body)

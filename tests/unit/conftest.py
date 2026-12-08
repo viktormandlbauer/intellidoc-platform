@@ -34,10 +34,12 @@ from intellidoc_platform.application.answers import AnswerLimits, QuestionAnswer
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.contexts import ContextManagement
 from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.extraction import DocumentFields
 from intellidoc_platform.application.maps import MapThresholds, PassageMapping
 from intellidoc_platform.application.ports import UnitOfWork
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
+from intellidoc_platform.application.templates import TemplateManagement
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.domain.answers import AnswerProvider
 from intellidoc_platform.domain.documents import (
@@ -230,6 +232,8 @@ def api(tmp_path: Path) -> Iterator[Api]:
             MapThresholds(search=0.5, answer=0.55),
             max_passages=MAP_MAX_PASSAGES,
         ),
+        templates=TemplateManagement(store.unit_of_work, clock),
+        fields=DocumentFields(store.unit_of_work, embedder),
         upload_temp_dir=str(upload_dir),
     )
     users = {

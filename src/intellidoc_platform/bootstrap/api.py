@@ -31,10 +31,12 @@ from intellidoc_platform.application.answers import QuestionAnswering
 from intellidoc_platform.application.auth import Login
 from intellidoc_platform.application.contexts import ContextManagement
 from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.extraction import DocumentFields
 from intellidoc_platform.application.maps import MapThresholds, PassageMapping
 from intellidoc_platform.application.processing import OutboxRelay
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
+from intellidoc_platform.application.templates import TemplateManagement
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.bootstrap.background import PeriodicTask
 from intellidoc_platform.bootstrap.config import ApiSettings, broker, object_store
@@ -113,6 +115,12 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         answers=answers,
         contexts=ContextManagement(unit_of_work, clock, answers),
         maps=maps,
+        templates=TemplateManagement(unit_of_work, clock),
+        fields=DocumentFields(
+            unit_of_work,
+            embedder,
+            embedding_timeout=settings.search_embedding_timeout_seconds,
+        ),
         upload_temp_dir=settings.upload_temp_dir,
     )
     publisher = RabbitMqJobPublisher(broker(settings))

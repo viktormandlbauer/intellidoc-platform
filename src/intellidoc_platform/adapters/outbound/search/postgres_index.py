@@ -35,7 +35,18 @@ from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import VECTOR
-from sqlalchemy import Connection, DateTime, Engine, Float, Integer, Text, bindparam, text
+from sqlalchemy import (
+    Connection,
+    Date,
+    DateTime,
+    Engine,
+    Float,
+    Integer,
+    Numeric,
+    Text,
+    bindparam,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import OperationalError
@@ -45,25 +56,51 @@ from sqlalchemy.sql.selectable import TextualSelect
 from intellidoc_platform.domain.access import RepositoryScope
 from intellidoc_platform.domain.documents import EMBEDDING_DIMENSIONS, TextSearchConfig
 from intellidoc_platform.domain.errors import ServiceUnavailable
+from intellidoc_platform.domain.fields import FieldType
 from intellidoc_platform.domain.maps import EmbeddedPassage, EmbeddedPassages, MapPassage
 from intellidoc_platform.domain.search import (
+    FIELD_FACET_VALUES,
     NO_FILTER,
+    NO_OPTIONS,
     AllOf,
     AnyOf,
     Facets,
     FacetValue,
+    FieldCondition,
+    FieldFacet,
+    FieldFacetValue,
+    FieldOperator,
+    FieldRef,
     Filter,
+    HitField,
     HitPage,
     MatchKind,
     Not,
     Passage,
     Ranking,
+    ResultOptions,
     SearchFilter,
     SearchHit,
     SearchQuery,
     Term,
     excerpt,
 )
+
+DEFAULT_BROWSE_LIMIT = 1000
+"""Documents of a search without text or positive term (ADR-0019, rule 8)."""
+
+_COLUMN = {
+    FieldType.TEXT: "value_text",
+    FieldType.CHOICE: "value_text",
+    FieldType.NUMBER: "value_number",
+    FieldType.DATE: "value_date",
+}
+_SQL_TYPE: dict[FieldType, Any] = {
+    FieldType.TEXT: Text,
+    FieldType.CHOICE: Text,
+    FieldType.NUMBER: Numeric,
+    FieldType.DATE: Date,
+}
 
 logger = logging.getLogger(__name__)
 
@@ -123,17 +160,57 @@ def _conditions(p: _Params, scope: RepositoryScope, filters: SearchFilter) -> li
     if filters.uploaded_before is not None:
         end = p("uploaded_before", filters.uploaded_before, DateTime(timezone=True))
         conditions.append(f"d.uploaded_at < {end}")
+    for i, condition in enumerate(filters.fields):
+        conditions.append(_field_condition(p, i, condition))
     return conditions
 
 
+def _field_condition(p: _Params, i: int, condition: FieldCondition) -> str:
+    """One ``EXISTS`` on the document's value of the field (ADR-0019, rule 8)."""
+    ref = condition.field
+    template = p(f"field_{i}_template", ref.template_id, PG_UUID(as_uuid=True))
+    key = p(f"field_{i}_key", ref.key, Text)
+    column = f"fv.{_COLUMN[ref.type]}"
+    sql_type = _SQL_TYPE[ref.type]
+    values = condition.values
+    match condition.operator:
+        case FieldOperator.HAS_VALUE:
+            predicate = "true"
+        case FieldOperator.EQUALS if ref.type in (FieldType.TEXT, FieldType.CHOICE):
+            predicate = f"lower({column}) = lower({p(f'field_{i}_value', values[0], Text)})"
+        case FieldOperator.EQUALS:
+            predicate = f"{column} = {p(f'field_{i}_value', values[0], sql_type)}"
+        case FieldOperator.CONTAINS:
+            pattern = p(f"field_{i}_value", _like_pattern(str(values[0])), Text)
+            predicate = f"{column} ILIKE {pattern} ESCAPE '\\'"
+        case FieldOperator.AT_LEAST:
+            predicate = f"{column} >= {p(f'field_{i}_value', values[0], sql_type)}"
+        case FieldOperator.BELOW:
+            predicate = f"{column} < {p(f'field_{i}_value', values[0], sql_type)}"
+        case FieldOperator.ANY_OF:
+            lowered = [str(v).lower() for v in values]
+            predicate = f"lower({column}) = ANY({p(f'field_{i}_values', lowered, ARRAY(Text))})"
+    return f"""EXISTS (SELECT 1 FROM field_values fv
+            WHERE fv.document_id = d.id AND fv.template_id = {template}
+              AND fv.field_key = {key} AND {predicate})"""
+
+
 def _permitted(
-    p: _Params, scope: RepositoryScope, filters: SearchFilter, *, selected: bool = False
+    p: _Params,
+    scope: RepositoryScope,
+    filters: SearchFilter,
+    *,
+    selected: bool = False,
+    text_only: bool = False,
 ) -> str:
     """The filter of every sub-query; ``selected`` also restricts it to the documents of the
-    ``matched`` CTE of a boolean filter."""
+    ``matched`` CTE of a boolean filter, ``text_only`` to text chunks (answers and the passage
+    map leave out the ``fields`` chunk, ADR-0019, rule 7)."""
     conditions = _conditions(p, scope, filters)
     if selected:
         conditions.append("d.id IN (SELECT id FROM matched)")
+    if text_only:
+        conditions.append("c.kind = 'text'")
     return """
         FROM chunks c
         JOIN documents d ON d.id = c.document_id
@@ -257,6 +334,22 @@ matched AS (
 )"""
 
 
+def _browse(permitted: str, limit: str) -> str:
+    """The first text chunk of each permitted document, newest upload first."""
+    return f"""
+brw AS (
+    SELECT id, ROW_NUMBER() OVER (ORDER BY uploaded_at DESC, document_id) AS rn
+    FROM (
+        SELECT DISTINCT ON (c.document_id) c.id, c.document_id, d.uploaded_at
+        {permitted}
+          AND c.kind = 'text'
+        ORDER BY c.document_id, c.seq
+    ) AS first
+    ORDER BY uploaded_at DESC, document_id
+    LIMIT {limit}
+)"""
+
+
 def _filtered(hits: str, candidates: str) -> str:
     """The best chunk of each selected document by its number of positive terms."""
     return f"""
@@ -284,6 +377,9 @@ class _Builder:
         filters: SearchFilter,
         ranking: Ranking,
         embedding_model: str,
+        *,
+        text_only: bool = False,
+        browse_limit: int = DEFAULT_BROWSE_LIMIT,
     ) -> None:
         self.params = _Params()
         self._scope = scope
@@ -291,6 +387,8 @@ class _Builder:
         self._filters = filters
         self._ranking = ranking
         self._embedding_model = embedding_model
+        self._text_only = text_only
+        self._browse_limit = browse_limit
 
     @property
     def vector(self) -> bool:
@@ -313,7 +411,9 @@ class _Builder:
             else _compile(p, query.search_filter, query.positive_terms)
         )
         selected = compiled is not None
-        permitted = _permitted(p, self._scope, self._filters, selected=selected)
+        permitted = _permitted(
+            p, self._scope, self._filters, selected=selected, text_only=self._text_only
+        )
         candidates = p("candidates", ranking.candidates, Integer)
         rrf_k = p("rrf_k", ranking.rrf_k, Integer)
         ctes: list[str] = []
@@ -350,6 +450,9 @@ class _Builder:
             ctes.append(_filtered(compiled.hits, candidates))
             weight = p("filter_weight", ranking.filter_weight, Float)
             parts.append(f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM flt")
+        if query.browse:
+            ctes.append(_browse(permitted, p("browse_limit", self._browse_limit, Integer)))
+            parts.append(f"SELECT id, 1.0 / ({rrf_k} + rn) AS score, false AS phrase FROM brw")
         if not parts:
             return None
         union = "\n        UNION ALL ".join(parts)
@@ -379,13 +482,43 @@ def _facet(id_column: str, name_column: str) -> str:
     )"""
 
 
+def _field_facet(p: _Params, i: int, ref: FieldRef) -> tuple[str, str]:
+    """The values and the number of hits without a value of a facet field (REQ-SRCH-11)."""
+    template = p(f"facet_{i}_template", ref.template_id, PG_UUID(as_uuid=True))
+    key = p(f"facet_{i}_key", ref.key, Text)
+    join = (
+        f"fv.document_id = x.document_id AND fv.template_id = {template} AND fv.field_key = {key}"
+    )
+    values = f"""(
+        SELECT COALESCE(jsonb_agg(jsonb_build_array(v, n) ORDER BY n DESC, v), CAST('[]' AS jsonb))
+        FROM (
+            SELECT fv.value_text AS v, count(*) AS n
+            FROM described x JOIN field_values fv ON {join}
+            GROUP BY fv.value_text
+            ORDER BY n DESC, v
+            LIMIT {FIELD_FACET_VALUES}
+        ) AS facet
+    )"""
+    missing = f"""(
+        SELECT count(*) FROM described x
+        WHERE NOT EXISTS (SELECT 1 FROM field_values fv WHERE {join})
+    )"""
+    return values, missing
+
+
 class PostgresSearchIndex:
     def __init__(
-        self, engine: Engine, *, embedding_model: str, ranking: Ranking | None = None
+        self,
+        engine: Engine,
+        *,
+        embedding_model: str,
+        ranking: Ranking | None = None,
+        browse_limit: int = DEFAULT_BROWSE_LIMIT,
     ) -> None:
         self._engine = engine
         self._embedding_model = embedding_model
         self._ranking = ranking or Ranking()
+        self._browse_limit = browse_limit
 
     def search(
         self,
@@ -393,6 +526,7 @@ class PostgresSearchIndex:
         query: SearchQuery,
         *,
         filters: SearchFilter = NO_FILTER,
+        options: ResultOptions = NO_OPTIONS,
         offset: int,
         limit: int,
     ) -> HitPage:
@@ -401,6 +535,27 @@ class PostgresSearchIndex:
         if with_clause is None:
             return HitPage(hits=[], total=0)
         p = builder.params
+        order = "score DESC, document_id"
+        sort_join = ""
+        if options.order is not None:
+            ref = options.order.field
+            template = p("order_template", ref.template_id, PG_UUID(as_uuid=True))
+            key = p("order_key", ref.key, Text)
+            column = _COLUMN[ref.type]
+            sort = f"lower(o.{column})" if column == "value_text" else f"o.{column}"
+            direction = "DESC" if options.order.descending else "ASC"
+            sort_join = f"""
+    LEFT JOIN field_values o ON o.document_id = b.document_id
+        AND o.template_id = {template} AND o.field_key = {key}"""
+            order = f"sort_value {direction} NULLS LAST, score DESC, document_id"
+        else:
+            sort = "NULL"
+        facet_columns = ""
+        for i, ref in enumerate(options.facet_fields):
+            values, missing = _field_facet(p, i, ref)
+            facet_columns += (
+                f",\n           {values} AS field_facet_{i}, {missing} AS field_missing_{i}"
+            )
         sql = f"""{with_clause},
 best AS (
     SELECT DISTINCT ON (c.document_id) c.document_id, c.page, c.text, f.score
@@ -410,30 +565,31 @@ best AS (
 described AS (
     SELECT b.document_id, d.name AS document_name, d.repository_id,
            r.name AS repository_name, b.page, b.text, b.score,
-           d.uploader_id, u.username AS uploader_username, d.uploaded_at
+           d.uploader_id, u.username AS uploader_username, d.uploaded_at,
+           {sort} AS sort_value
     FROM best b
     JOIN documents d ON d.id = b.document_id
     JOIN repositories r ON r.id = d.repository_id
-    JOIN users u ON u.id = d.uploader_id
+    JOIN users u ON u.id = d.uploader_id{sort_join}
 )
-SELECT total.n AS total, facets.repositories AS repository_facets,
-       facets.uploaders AS uploader_facets, hit.*
+SELECT total.n AS total, facets.*, hit.*
 FROM (SELECT count(*) AS n FROM described) AS total
 CROSS JOIN (
-    SELECT {_facet("repository_id", "repository_name")} AS repositories,
-           {_facet("uploader_id", "uploader_username")} AS uploaders
+    SELECT {_facet("repository_id", "repository_name")} AS repository_facets,
+           {_facet("uploader_id", "uploader_username")} AS uploader_facets{facet_columns}
 ) AS facets
 LEFT JOIN LATERAL (
     SELECT document_id, document_name, repository_id, repository_name, page, text, score,
            uploader_id, uploader_username, uploaded_at
     FROM described
-    ORDER BY score DESC, document_id
+    ORDER BY {order}
     OFFSET {p("offset", offset, Integer)} LIMIT {p("limit", limit, Integer)}
 ) AS hit ON true
 """
         rows = self._execute(*p.bind(sql))
         if not rows:
             return HitPage(hits=[], total=0)
+        extracted = self._hit_values([row.document_id for row in rows if row.document_id])
         hits = [
             SearchHit(
                 document_id=row.document_id,
@@ -446,13 +602,27 @@ LEFT JOIN LATERAL (
                 uploader_id=row.uploader_id,
                 uploader_username=row.uploader_username,
                 uploaded_at=row.uploaded_at,
+                template_name=extracted.get(row.document_id, (None, ()))[0],
+                fields=extracted.get(row.document_id, (None, ()))[1],
             )
             for row in rows
             if row.document_id is not None
         ]
+        first = rows[0]._mapping
         facets = Facets(
-            repositories=_facet_values(rows[0].repository_facets),
-            uploaders=_facet_values(rows[0].uploader_facets),
+            repositories=_facet_values(first["repository_facets"]),
+            uploaders=_facet_values(first["uploader_facets"]),
+            fields=[
+                FieldFacet(
+                    field=ref,
+                    values=[
+                        FieldFacetValue(value=str(v[0]), count=int(v[1]))
+                        for v in first[f"field_facet_{i}"] or []
+                    ],
+                    missing=int(first[f"field_missing_{i}"]),
+                )
+                for i, ref in enumerate(options.facet_fields)
+            ],
         )
         return HitPage(hits=hits, total=rows[0].total, facets=facets)
 
@@ -464,7 +634,7 @@ LEFT JOIN LATERAL (
         filters: SearchFilter = NO_FILTER,
         limit: int,
     ) -> list[Passage]:
-        builder = self._builder(scope, query, filters)
+        builder = self._builder(scope, query, filters, text_only=True)
         with_clause = builder.with_clause()
         if with_clause is None:
             return []
@@ -509,7 +679,7 @@ LIMIT {p("limit", limit, Integer)}
 SELECT count(*) OVER () AS total, c.id AS chunk_id, c.document_id, d.name AS document_name,
        d.repository_id, r.name AS repository_name, c.page, c.text_search_config, c.text,
        c.embedding
-{_permitted(p, scope, NO_FILTER)}
+{_permitted(p, scope, NO_FILTER, text_only=True)}
   AND c.embedding_model = {p("model", self._embedding_model, Text)}
 ORDER BY d.uploaded_at DESC, d.id, c.seq
 LIMIT {p("limit", limit, Integer)}
@@ -535,9 +705,68 @@ LIMIT {p("limit", limit, Integer)}
         return EmbeddedPassages(passages=passages, total=rows[0].total if rows else 0)
 
     def _builder(
-        self, scope: RepositoryScope, query: SearchQuery, filters: SearchFilter
+        self,
+        scope: RepositoryScope,
+        query: SearchQuery,
+        filters: SearchFilter,
+        *,
+        text_only: bool = False,
     ) -> _Builder:
-        return _Builder(scope, query, filters, self._ranking, self._embedding_model)
+        return _Builder(
+            scope,
+            query,
+            filters,
+            self._ranking,
+            self._embedding_model,
+            text_only=text_only,
+            browse_limit=self._browse_limit,
+        )
+
+    def _hit_values(
+        self, document_ids: list[UUID]
+    ) -> dict[UUID, tuple[str | None, tuple[HitField, ...]]]:
+        """The template name and values of the hits' documents (REQ-SRCH-13)."""
+        if not document_ids:
+            return {}
+        p = _Params()
+        sql = f"""
+SELECT e.document_id, t.name AS template_name, t.fields AS template_fields,
+       fv.field_key, fv.field_type, fv.value_text, fv.value_number, fv.value_date
+FROM document_extractions e
+JOIN extraction_templates t ON t.id = e.template_id
+LEFT JOIN field_values fv ON fv.document_id = e.document_id
+WHERE e.document_id = ANY({p("ids", document_ids, _UUIDS)})
+"""
+        rows = self._execute(*p.bind(sql))
+        names: dict[UUID, str] = {}
+        fields: dict[UUID, list[HitField]] = {}
+        orders: dict[UUID, dict[str, tuple[int, str]]] = {}
+        for row in rows:
+            names[row.document_id] = row.template_name
+            spec = orders.setdefault(
+                row.document_id,
+                {f["key"]: (i, f["label"]) for i, f in enumerate(row.template_fields)},
+            )
+            fields.setdefault(row.document_id, [])
+            if row.field_key is None or row.field_key not in spec:
+                continue
+            field_type = FieldType(row.field_type)
+            value = {
+                FieldType.TEXT: row.value_text,
+                FieldType.CHOICE: row.value_text,
+                FieldType.NUMBER: row.value_number,
+                FieldType.DATE: row.value_date,
+            }[field_type]
+            fields[row.document_id].append(
+                HitField(row.field_key, spec[row.field_key][1], field_type, value)
+            )
+        return {
+            document_id: (
+                name,
+                tuple(sorted(fields[document_id], key=lambda f: orders[document_id][f.key][0])),
+            )
+            for document_id, name in names.items()
+        }
 
     def _execute(
         self, statement: TextClause | TextualSelect, values: dict[str, Any]

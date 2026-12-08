@@ -1,9 +1,12 @@
 """``AnswerModel`` over the OpenAI-compatible chat completions API (ADR-0010).
 
 The same client serves the local answer model (llama.cpp server, ADR-0015) and, later, an
-external provider (US-16): only base URL, model and API key differ. The request carries the
-prompt's two messages and nothing else: no tools, no functions, no response format. Error
-messages never contain the prompt, the answer or the API key (CONTRIBUTING.md).
+external provider (US-16): only base URL, model and API key differ. An answer request carries
+the prompt's two messages and nothing else: no tools, no functions, no response format.
+
+As ``ExtractionModel`` (ADR-0019) the same client, configured only with the local model, adds a
+``json_schema`` response format, which llama.cpp turns into a grammar, so the answer always
+parses. Error messages never contain the prompt, the answer or the API key (CONTRIBUTING.md).
 """
 
 from typing import Any
@@ -11,7 +14,7 @@ from typing import Any
 import httpx2
 from pydantic import SecretStr
 
-from intellidoc_platform.application.ports import AnswerModelFailed
+from intellidoc_platform.application.ports import AnswerModelFailed, ExtractionModelFailed
 from intellidoc_platform.domain.answers import Prompt
 
 TEMPERATURE = 0.1
@@ -58,6 +61,38 @@ class OpenAiChatModel:
         if response.status_code != 200:
             raise AnswerModelFailed(f"The answer model responded {response.status_code}.")
         return _content(response)
+
+    def extract(
+        self, prompt: Prompt, schema: dict[str, object], *, max_tokens: int, timeout: float
+    ) -> str:
+        body = {
+            "model": self._model,
+            "messages": [
+                {"role": "system", "content": prompt.system},
+                {"role": "user", "content": prompt.user},
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "stream": False,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "fields", "strict": True, "schema": schema},
+            },
+        }
+        try:
+            response = self._client.post("/chat/completions", json=body, timeout=timeout)
+        except httpx2.TimeoutException:
+            raise ExtractionModelFailed("timeout") from None
+        except httpx2.HTTPError as error:
+            raise ExtractionModelFailed(
+                f"the extraction model cannot be reached ({type(error).__name__})"
+            ) from None
+        if response.status_code != 200:
+            raise ExtractionModelFailed(f"the extraction model responded {response.status_code}")
+        try:
+            return _content(response)
+        except AnswerModelFailed:
+            raise ExtractionModelFailed("the extraction model sent no usable answer") from None
 
     def close(self) -> None:
         self._client.close()

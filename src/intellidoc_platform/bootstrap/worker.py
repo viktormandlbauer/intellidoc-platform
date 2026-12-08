@@ -1,7 +1,7 @@
 """Composition root of the processing worker (ADR-0001, ADR-0007, ADR-0008).
 
-Consumes processing jobs and dead-lettered jobs, and runs the recovery sweep at startup and
-periodically. Run with ``python -m intellidoc_platform.bootstrap.worker``.
+Consumes processing and extraction jobs and dead-lettered jobs, and runs the recovery sweeps at
+startup and periodically. Run with ``python -m intellidoc_platform.bootstrap.worker``.
 """
 
 import functools
@@ -14,6 +14,7 @@ from pathlib import Path
 from types import FrameType
 
 from intellidoc_platform.adapters.inbound.worker.consumer import Handlers, JobConsumer
+from intellidoc_platform.adapters.outbound.answer.openai_chat import OpenAiChatModel
 from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
 from intellidoc_platform.adapters.outbound.language.lingua_detector import LinguaLanguageDetector
 from intellidoc_platform.adapters.outbound.parsing.child_process import (
@@ -26,6 +27,7 @@ from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
 )
 from intellidoc_platform.adapters.outbound.queue.rabbitmq import decode_job
 from intellidoc_platform.adapters.outbound.system.clock import SystemClock
+from intellidoc_platform.application.extraction import ExtractionRecoverySweep, FieldExtractor
 from intellidoc_platform.application.processing import (
     DocumentProcessor,
     ProcessingLimits,
@@ -34,6 +36,7 @@ from intellidoc_platform.application.processing import (
 from intellidoc_platform.bootstrap.background import PeriodicTask
 from intellidoc_platform.bootstrap.config import WorkerSettings, broker, object_store
 from intellidoc_platform.bootstrap.logs import configure_logging
+from intellidoc_platform.domain.documents import JobKind, ProcessingJob
 
 logger = logging.getLogger(__name__)
 
@@ -74,18 +77,39 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         limits=limits,
         work_dir=Path(settings.work_dir) if settings.work_dir else None,
     )
-    sweep = PeriodicTask(
-        "recovery sweep",
-        RecoverySweep(unit_of_work, clock, limits=limits).run_once,
-        settings.recovery_sweep_seconds,
+    extraction_limits = settings.extraction_limits()
+    extraction_model = (
+        OpenAiChatModel(settings.answer_model_url, model=settings.answer_model)
+        if settings.answer_model_url
+        else None
     )
+    extractor = FieldExtractor(
+        unit_of_work, extraction_model, embedder, clock, limits=extraction_limits
+    )
+    processing_sweep = RecoverySweep(unit_of_work, clock, limits=limits)
+    extraction_sweep = ExtractionRecoverySweep(unit_of_work, clock, limits=extraction_limits)
+
+    def recover() -> int:
+        return processing_sweep.run_once() + extraction_sweep.run_once()
+
+    def handle(job: ProcessingJob) -> object:
+        if job.kind is JobKind.EXTRACT:
+            return extractor.extract(job)
+        return processor.process(job)
+
+    def fail_undelivered(job: ProcessingJob) -> object:
+        if job.kind is JobKind.EXTRACT:
+            return extractor.fail_undelivered(job)
+        return processor.fail_undelivered(job)
+
+    sweep = PeriodicTask("recovery sweep", recover, settings.recovery_sweep_seconds)
     queue_broker = broker(settings)
     consumer = JobConsumer(
         queue_broker.connect,
         queue=queue_broker.topology.queue,
         dead_letter_queue=queue_broker.topology.dead_letter_queue,
         decode=decode_job,
-        handlers=Handlers(process=processor.process, fail_undelivered=processor.fail_undelivered),
+        handlers=Handlers(process=handle, fail_undelivered=fail_undelivered),
         stop=stop,
     )
     sweep.start()
@@ -95,6 +119,8 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         sweep.stop()
         parser.close()
         embedder.close()
+        if extraction_model is not None:
+            extraction_model.close()
         engine.dispose()
 
 

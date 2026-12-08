@@ -23,7 +23,7 @@ from pika.adapters.blocking_connection import BlockingChannel, BlockingConnectio
 from pika.exceptions import AMQPError
 
 from intellidoc_platform.application.ports import PublishFailed
-from intellidoc_platform.domain.documents import ProcessingJob
+from intellidoc_platform.domain.documents import JobKind, ProcessingJob
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,11 @@ class QueueTopology:
 
 def encode_job(job: ProcessingJob) -> bytes:
     return json.dumps(
-        {"document_id": str(job.document_id), "enqueue_generation": job.enqueue_generation}
+        {
+            "document_id": str(job.document_id),
+            "enqueue_generation": job.enqueue_generation,
+            "kind": job.kind.value,
+        }
     ).encode()
 
 
@@ -52,7 +56,9 @@ def decode_job(body: bytes) -> ProcessingJob:
         generation = data["enqueue_generation"]
         if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
             raise ValueError("invalid enqueue generation")
-        return ProcessingJob(UUID(data["document_id"]), generation)
+        # Messages published before job kinds existed are processing jobs (ADR-0019).
+        kind = JobKind(data.get("kind", JobKind.PROCESS.value))
+        return ProcessingJob(UUID(data["document_id"]), generation, kind)
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         raise ValueError("malformed processing job") from error
 

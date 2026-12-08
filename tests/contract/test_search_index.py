@@ -8,7 +8,8 @@ linguistic details the in-memory adapter does not imitate (stemming, trigrams).
 """
 
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
@@ -22,19 +23,37 @@ from intellidoc_platform.adapters.outbound.search.postgres_index import Postgres
 from intellidoc_platform.application.ports import SearchIndex, UnitOfWork, UnitOfWorkFactory
 from intellidoc_platform.domain.access import RepositoryScope, repository_scope
 from intellidoc_platform.domain.documents import (
+    FIELDS_CHUNK_SEQ,
     Chunk,
+    ChunkKind,
     Document,
     ProcessingStatus,
     TextSearchConfig,
 )
+from intellidoc_platform.domain.extraction import (
+    Extraction,
+    ExtractionStatus,
+    FieldValue,
+    Template,
+    template_field,
+)
+from intellidoc_platform.domain.fields import FieldType
 from intellidoc_platform.domain.repositories import Repository, RepositoryName
 from intellidoc_platform.domain.search import (
+    NO_OPTIONS,
     AllOf,
     AnyOf,
+    FieldCondition,
+    FieldOperator,
+    FieldOrder,
+    FieldRef,
     Filter,
+    HitField,
+    HitPage,
     MatchKind,
     Not,
     Ranking,
+    ResultOptions,
     SearchFilter,
     SearchQuery,
     Term,
@@ -807,3 +826,270 @@ def test_no_embedded_passages_give_an_empty_result(corpus: Corpus) -> None:
 
     assert result.passages == []
     assert result.total == 0
+
+
+# --- Extracted fields (REQ-SRCH-10..13, ADR-0019) ---------------------------------------------
+
+
+def _invoice_template(corpus: Corpus, name: str = "Invoice") -> Template:
+    template = Template(
+        id=uuid4(),
+        repository_id=None,
+        name=name,
+        description=None,
+        fields=(
+            template_field("number", "Invoice number", FieldType.TEXT),
+            template_field("total", "Total", FieldType.NUMBER),
+            template_field("issued", "Issue date", FieldType.DATE),
+            template_field("vendor", "Vendor", FieldType.CHOICE, choices=["Muster", "Beispiel"]),
+        ),
+        created_at=T0,
+        updated_at=T0,
+    )
+    with corpus.unit_of_work() as uow:
+        uow.templates.add(template)
+        uow.commit()
+    return template
+
+
+def _extracted(
+    corpus: Corpus, document: Document, template: Template, values: list[FieldValue]
+) -> None:
+    with corpus.unit_of_work() as uow:
+        uow.extractions.save(
+            Extraction(document.id, template.id, status=ExtractionStatus.EXTRACTED)
+        )
+        uow.extractions.replace_values(document.id, template.id, values)
+        uow.commit()
+
+
+def _invoice(
+    corpus: Corpus,
+    template: Template,
+    name: str,
+    number: str | None = None,
+    total: str | None = None,
+    issued: date | None = None,
+    vendor: str | None = None,
+    *,
+    uploaded_at: datetime = T0,
+) -> Document:
+    document = corpus.document("Legal", f"Rechnung {name}", name=name, uploaded_at=uploaded_at)
+    values = [
+        FieldValue(key, type_, value)
+        for key, type_, value in (
+            ("number", FieldType.TEXT, number),
+            ("total", FieldType.NUMBER, None if total is None else Decimal(total)),
+            ("issued", FieldType.DATE, issued),
+            ("vendor", FieldType.CHOICE, vendor),
+        )
+        if value is not None
+    ]
+    _extracted(corpus, document, template, values)
+    return document
+
+
+@dataclass
+class Invoices:
+    template: Template
+    names: dict[UUID, str]
+
+    def ref(self, key: str) -> FieldRef:
+        spec = self.template.field(key)
+        assert spec is not None
+        return FieldRef(self.template.id, key, spec.type)
+
+
+@pytest.fixture
+def invoices(corpus: Corpus) -> Invoices:
+    """Three invoices of the Invoice template in Legal, one without values; another template's
+    document with the same keys; a document without template."""
+    template = _invoice_template(corpus)
+    other = _invoice_template(corpus, "Order")
+    documents = [
+        _invoice(corpus, template, "a.pdf", "RE-1", "1190.50", date(2024, 3, 1), "Muster"),
+        _invoice(
+            corpus,
+            template,
+            "b.pdf",
+            "RE-22",
+            "99",
+            date(2024, 5, 2),
+            "Beispiel",
+            uploaded_at=T0 + timedelta(days=1),
+        ),
+        _invoice(corpus, template, "c.pdf", uploaded_at=T0 + timedelta(days=2)),
+        _invoice(corpus, other, "order.pdf", "RE-1", "5000", date(2024, 3, 1), "Muster"),
+        corpus.document("Legal", "Rechnung plain.pdf", name="plain.pdf"),
+    ]
+    return Invoices(template, {d.id: d.name for d in documents})
+
+
+def _browse(
+    corpus: Corpus,
+    invoices: Invoices,
+    *conditions: FieldCondition,
+    options: ResultOptions = NO_OPTIONS,
+    query: SearchQuery | None = None,
+) -> HitPage:
+    return corpus.index.search(
+        corpus.all(),
+        query or SearchQuery(None),
+        filters=SearchFilter(fields=conditions),
+        options=options,
+        offset=0,
+        limit=100,
+    )
+
+
+def _names(invoices: Invoices, page: HitPage) -> list[str]:
+    return [invoices.names[hit.document_id] for hit in page.hits]
+
+
+@pytest.mark.parametrize(
+    ("key", "operator", "values", "expected"),
+    [
+        ("number", FieldOperator.EQUALS, ("re-1",), ["a.pdf"]),
+        ("number", FieldOperator.CONTAINS, ("E-2",), ["b.pdf"]),
+        ("number", FieldOperator.CONTAINS, ("%",), []),
+        ("number", FieldOperator.HAS_VALUE, (), ["b.pdf", "a.pdf"]),
+        ("total", FieldOperator.EQUALS, (Decimal("99.00"),), ["b.pdf"]),
+        ("total", FieldOperator.AT_LEAST, (Decimal("1190.5"),), ["a.pdf"]),
+        ("total", FieldOperator.BELOW, (Decimal(1000),), ["b.pdf"]),
+        ("issued", FieldOperator.EQUALS, (date(2024, 3, 1),), ["a.pdf"]),
+        ("issued", FieldOperator.AT_LEAST, (date(2024, 4, 1),), ["b.pdf"]),
+        ("issued", FieldOperator.BELOW, (date(2024, 4, 1),), ["a.pdf"]),
+        ("vendor", FieldOperator.EQUALS, ("muster",), ["a.pdf"]),
+        ("vendor", FieldOperator.ANY_OF, ("Muster", "Beispiel"), ["b.pdf", "a.pdf"]),
+    ],
+)
+def test_field_conditions_by_type_and_operator(
+    corpus: Corpus,
+    invoices: Invoices,
+    key: str,
+    operator: FieldOperator,
+    values: tuple[str | Decimal | date, ...],
+    expected: list[str],
+) -> None:
+    """Only documents of the condition's template; without query newest first (REQ-SRCH-10)."""
+    condition = FieldCondition(invoices.ref(key), operator, values)
+
+    assert _names(invoices, _browse(corpus, invoices, condition)) == expected
+
+
+def test_field_conditions_combine_with_each_other_and_the_query(
+    corpus: Corpus, invoices: Invoices
+) -> None:
+    has_number = FieldCondition(invoices.ref("number"), FieldOperator.HAS_VALUE)
+    small = FieldCondition(invoices.ref("total"), FieldOperator.BELOW, (Decimal(100),))
+
+    assert _names(invoices, _browse(corpus, invoices, has_number, small)) == ["b.pdf"]
+    page = _browse(corpus, invoices, has_number, query=_query("Rechnung"))
+    assert set(_names(invoices, page)) == {"a.pdf", "b.pdf"}
+    assert page.total == 2
+
+
+def test_browse_respects_scope_and_status(corpus: Corpus, invoices: Invoices) -> None:
+    condition = FieldCondition(invoices.ref("number"), FieldOperator.HAS_VALUE)
+    hidden = corpus.document("HR", "Rechnung hr.pdf", name="hr.pdf")
+    _extracted(corpus, hidden, invoices.template, [FieldValue("number", FieldType.TEXT, "X")])
+    invoices.names[hidden.id] = "hr.pdf"
+
+    page = corpus.index.search(
+        corpus.scope("Legal"),
+        SearchQuery(None),
+        filters=SearchFilter(fields=(condition,)),
+        offset=0,
+        limit=100,
+    )
+
+    assert "hr.pdf" not in _names(invoices, page)
+    assert "hr.pdf" in _names(invoices, _browse(corpus, invoices, condition))
+
+
+def test_field_facets_count_values_and_missing(corpus: Corpus, invoices: Invoices) -> None:
+    has_template = FieldCondition(invoices.ref("issued"), FieldOperator.BELOW, (date(2030, 1, 1),))
+    options = ResultOptions(facet_fields=(invoices.ref("vendor"), invoices.ref("number")))
+
+    page = _browse(corpus, invoices, has_template, options=options, query=_query("Rechnung"))
+
+    vendor, number = page.facets.fields
+    assert vendor.field == invoices.ref("vendor")
+    assert [(v.value, v.count) for v in vendor.values] == [("Beispiel", 1), ("Muster", 1)]
+    assert vendor.missing == 0
+    assert [(v.value, v.count) for v in number.values] == [("RE-1", 1), ("RE-22", 1)]
+
+    everything = corpus.index.search(
+        corpus.all(), _query("Rechnung"), options=options, offset=0, limit=1
+    )
+    vendor = everything.facets.fields[0]
+    assert [(v.value, v.count) for v in vendor.values] == [("Beispiel", 1), ("Muster", 1)]
+    assert vendor.missing == everything.total - 2
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_order_by_a_field_puts_empty_values_last(
+    corpus: Corpus, invoices: Invoices, descending: bool
+) -> None:
+    options = ResultOptions(order=FieldOrder(invoices.ref("total"), descending))
+
+    page = corpus.index.search(
+        corpus.all(), _query("Rechnung"), options=options, offset=0, limit=100
+    )
+
+    names = _names(invoices, page)
+    ordered = ["b.pdf", "a.pdf"] if not descending else ["a.pdf", "b.pdf"]
+    assert [n for n in names if n in {"a.pdf", "b.pdf"}] == ordered
+    assert names.index(ordered[-1]) < min(
+        names.index(n) for n in names if n not in {"a.pdf", "b.pdf"}
+    )
+
+
+def test_hits_carry_template_name_and_values(corpus: Corpus, invoices: Invoices) -> None:
+    condition = FieldCondition(invoices.ref("number"), FieldOperator.EQUALS, ("RE-1",))
+
+    page = _browse(corpus, invoices, condition)
+
+    hit = page.hits[0]
+    assert hit.template_name == "Invoice"
+    assert hit.fields == (
+        HitField("number", "Invoice number", FieldType.TEXT, "RE-1"),
+        HitField("total", "Total", FieldType.NUMBER, Decimal("1190.50")),
+        HitField("issued", "Issue date", FieldType.DATE, date(2024, 3, 1)),
+        HitField("vendor", "Vendor", FieldType.CHOICE, "Muster"),
+    )
+    plain = corpus.index.search(corpus.all(), _query("plain.pdf"), offset=0, limit=100)
+    first = next(h for h in plain.hits if invoices.names[h.document_id] == "plain.pdf")
+    assert first.template_name is None
+    assert first.fields == ()
+
+
+def test_the_fields_chunk_is_searchable_but_no_passage(corpus: Corpus) -> None:
+    template = _invoice_template(corpus)
+    document = corpus.document("Legal", FILLER)
+    _extracted(corpus, document, template, [FieldValue("number", FieldType.TEXT, "RE-4711")])
+    text = "Invoice\nInvoice number: RE-4711"
+    with corpus.unit_of_work() as uow:
+        uow.chunks.replace_fields(
+            document.id,
+            Chunk(
+                id=uuid4(),
+                document_id=document.id,
+                seq=FIELDS_CHUNK_SEQ,
+                page=1,
+                text=text,
+                headings=(),
+                text_search_config=TextSearchConfig.SIMPLE,
+                embedding=hash_vector(text),
+                embedding_model=MODEL,
+                kind=ChunkKind.FIELDS,
+            ),
+        )
+        uow.commit()
+
+    assert _ids(corpus, _query("RE-4711")) == [document.id]
+    passages = corpus.index.passages(corpus.all(), _query("RE-4711", text), limit=10)
+    assert all(p.text != text for p in passages)
+    embedded = corpus.index.embedded_passages(corpus.all(), limit=10)
+    assert [e.passage.text for e in embedded.passages] == [FILLER]
+    assert embedded.total == 1

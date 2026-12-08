@@ -14,15 +14,43 @@ from intellidoc_platform.application.contexts import (
     SelectedDocumentView,
 )
 from intellidoc_platform.application.documents import DocumentView
+from intellidoc_platform.application.extraction import DocumentFieldsView
 from intellidoc_platform.application.maps import PassageMap
 from intellidoc_platform.application.repositories import RepositoryView
-from intellidoc_platform.application.search import SearchResult
+from intellidoc_platform.application.search import (
+    FieldKey,
+    FieldQuery,
+    FieldRequest,
+    FieldSort,
+    SearchResult,
+)
+from intellidoc_platform.application.templates import RepositoryTemplates
 from intellidoc_platform.domain.answers import QUESTION_MAX_LENGTH, Source
 from intellidoc_platform.domain.contexts import CONTEXT_MAX_DOCUMENTS, CONTEXT_NAME_MAX_LENGTH
 from intellidoc_platform.domain.documents import ProcessingStatus, TextSearchConfig
+from intellidoc_platform.domain.extraction import (
+    CHOICE_MAX_LENGTH,
+    FIELD_INSTRUCTION_MAX_LENGTH,
+    FIELD_LABEL_MAX_LENGTH,
+    FIELD_MAX_CHOICES,
+    TEMPLATE_DESCRIPTION_MAX_LENGTH,
+    TEMPLATE_MAX_FIELDS,
+    TEMPLATE_NAME_MAX_LENGTH,
+    TEXT_VALUE_MAX_LENGTH,
+    ExtractionStatus,
+    FieldValue,
+    Template,
+    TemplateField,
+    format_value,
+    template_field,
+)
+from intellidoc_platform.domain.fields import FieldType
 from intellidoc_platform.domain.maps import map_excerpt
 from intellidoc_platform.domain.repositories import REPOSITORY_NAME_MAX_LENGTH, Member, Role
 from intellidoc_platform.domain.search import (
+    ANY_OF_MAX,
+    FIELD_CONDITIONS_MAX,
+    FIELD_FACETS_MAX,
     FILTER_IDS_MAX,
     FILTER_MAX_TERMS,
     NAME_FILTER_MAX_LENGTH,
@@ -32,7 +60,10 @@ from intellidoc_platform.domain.search import (
     AllOf,
     AnyOf,
     FacetValue,
+    FieldFacet,
+    FieldOperator,
     Filter,
+    HitField,
     MatchKind,
     Not,
     SearchFilter,
@@ -140,10 +171,18 @@ class RepositoryResponse(BaseModel):
     role: Role = Field(
         description="The caller's role in the repository; a Global Admin acts as repo_admin"
     )
+    default_template_id: UUID | None = Field(
+        default=None, description="Template of uploads that choose none explicitly (REQ-EXT-5)"
+    )
 
     @classmethod
     def from_view(cls, view: RepositoryView) -> "RepositoryResponse":
-        return cls(id=view.repository.id, name=view.repository.name.value, role=view.role)
+        return cls(
+            id=view.repository.id,
+            name=view.repository.name.value,
+            role=view.role,
+            default_template_id=view.repository.default_template_id,
+        )
 
 
 class RepositoryListResponse(BaseModel):
@@ -219,6 +258,239 @@ class DocumentListResponse(BaseModel):
     total: int = Field(description="Number of active documents in all pages")
     offset: int
     limit: int
+
+
+_FIELD_KEY = Field(
+    min_length=1,
+    max_length=40,
+    pattern=r"^[a-z][a-z0-9_]*$",
+    description="Lowercase letter, then lowercase letters, digits or underscores",
+    examples=["invoice_number"],
+)
+
+_VALUE_DESCRIPTION = (
+    "The value as text: numbers with a decimal point and without exponent, dates as YYYY-MM-DD"
+)
+
+
+class TemplateFieldBody(BaseModel):
+    """One field of a template (REQ-EXT-1). Key and type of a field cannot be changed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = _FIELD_KEY
+    label: str = Field(min_length=1, max_length=FIELD_LABEL_MAX_LENGTH, examples=["Invoice number"])
+    type: FieldType
+    choices: list[str] = Field(
+        default_factory=list,
+        max_length=FIELD_MAX_CHOICES,
+        description=(
+            f"Only and always for `choice` fields: 1 to {FIELD_MAX_CHOICES} values of up to "
+            f"{CHOICE_MAX_LENGTH} characters, distinct case-insensitively; none can be removed "
+            "later"
+        ),
+    )
+    instruction: str | None = Field(
+        default=None,
+        max_length=FIELD_INSTRUCTION_MAX_LENGTH,
+        description="A hint for the model, e.g. where the value usually is",
+        examples=["The total including VAT"],
+    )
+
+    def to_domain(self) -> TemplateField:
+        return template_field(
+            self.key,
+            self.label,
+            self.type,
+            choices=self.choices,
+            instruction=self.instruction,
+        )
+
+
+class TemplateBody(BaseModel):
+    """A template as created or changed; a change replaces name, description and fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        min_length=1,
+        max_length=TEMPLATE_NAME_MAX_LENGTH,
+        description="Unique among the active templates of its scope, case-insensitively",
+        examples=["Invoice"],
+    )
+    description: str | None = Field(default=None, max_length=TEMPLATE_DESCRIPTION_MAX_LENGTH)
+    fields: list[TemplateFieldBody] = Field(
+        min_length=1,
+        max_length=TEMPLATE_MAX_FIELDS,
+        description="Keys are unique; a field left out of a change loses its values",
+    )
+
+    def field_specs(self) -> list[TemplateField]:
+        return [f.to_domain() for f in self.fields]
+
+
+class TemplateFieldResponse(BaseModel):
+    key: str
+    label: str
+    type: FieldType
+    choices: list[str]
+    instruction: str | None
+
+    @classmethod
+    def from_field(cls, spec: TemplateField) -> "TemplateFieldResponse":
+        return cls(
+            key=spec.key,
+            label=spec.label,
+            type=spec.type,
+            choices=list(spec.choices),
+            instruction=spec.instruction,
+        )
+
+
+class TemplateResponse(BaseModel):
+    id: UUID
+    repository_id: UUID | None = Field(description="null for a global template")
+    name: str
+    description: str | None
+    fields: list[TemplateFieldResponse]
+    version: int = Field(description="Increases with every change")
+    active: bool
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_template(cls, template: Template) -> "TemplateResponse":
+        return cls(
+            id=template.id,
+            repository_id=template.repository_id,
+            name=template.name,
+            description=template.description,
+            fields=[TemplateFieldResponse.from_field(f) for f in template.fields],
+            version=template.version,
+            active=template.active,
+            created_at=template.created_at,
+            updated_at=template.updated_at,
+        )
+
+
+class TemplateListResponse(BaseModel):
+    items: list[TemplateResponse] = Field(description="Ordered by name")
+
+
+class RepositoryTemplatesResponse(BaseModel):
+    items: list[TemplateResponse] = Field(
+        description=(
+            "Templates that can be chosen in the repository: its own and the enabled global "
+            "ones (REQ-EXT-3)"
+        )
+    )
+    default_template_id: UUID | None
+    enabled_global_template_ids: list[UUID]
+
+    @classmethod
+    def from_view(cls, view: RepositoryTemplates) -> "RepositoryTemplatesResponse":
+        return cls(
+            items=[TemplateResponse.from_template(a.template) for a in view.available],
+            default_template_id=view.default_template_id,
+            enabled_global_template_ids=sorted(view.enabled_global_ids),
+        )
+
+
+class DefaultTemplateUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template_id: UUID | None = Field(
+        description="A template available in the repository; null clears the default"
+    )
+
+
+class DocumentTemplateUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template_id: UUID | None = Field(
+        description=(
+            "A template available in the document's repository; null removes the template and "
+            "the document's values"
+        )
+    )
+
+
+class FieldValueUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: str | int | float = Field(
+        description=(
+            f"Text of up to {TEXT_VALUE_MAX_LENGTH} characters, a number, a date (YYYY-MM-DD) "
+            "or one of the field's choices"
+        ),
+        examples=["2024-117"],
+    )
+
+
+class FieldValueResponse(BaseModel):
+    key: str
+    label: str
+    type: FieldType
+    value: str = Field(description=_VALUE_DESCRIPTION)
+    page: int | None = Field(description="Page the value was found on, if the model named one")
+    manual: bool = Field(description="Set by a user; kept when the document is extracted again")
+
+    @classmethod
+    def from_value(cls, value: FieldValue, label: str) -> "FieldValueResponse":
+        return cls(
+            key=value.key,
+            label=label,
+            type=value.type,
+            value=format_value(value.value),
+            page=value.page,
+            manual=value.manual,
+        )
+
+
+class TemplateRefResponse(BaseModel):
+    id: UUID
+    name: str
+    version: int
+    active: bool
+
+
+class DocumentFieldsResponse(BaseModel):
+    """A document's template, extraction state and values (REQ-EXT-8)."""
+
+    document_id: UUID
+    template: TemplateRefResponse | None = Field(description="null if the document has none")
+    status: ExtractionStatus | None = Field(description="null without a template")
+    template_version: int | None = Field(
+        description="Version of the template the values were last extracted with"
+    )
+    error_message: str | None = Field(description="Why the last extraction failed")
+    extracted_at: datetime | None
+    outdated: bool = Field(
+        description="The template changed since the last extraction; restart to apply it"
+    )
+    values: list[FieldValueResponse] = Field(description="In the order of the template's fields")
+
+    @classmethod
+    def from_view(cls, view: DocumentFieldsView) -> "DocumentFieldsResponse":
+        template = view.template
+        extraction = view.extraction
+        return cls(
+            document_id=view.document_id,
+            template=None
+            if template is None
+            else TemplateRefResponse(
+                id=template.id,
+                name=template.name,
+                version=template.version,
+                active=template.active,
+            ),
+            status=None if extraction is None else extraction.status,
+            template_version=None if extraction is None else extraction.template_version,
+            error_message=None if extraction is None else extraction.error_message,
+            extracted_at=None if extraction is None else extraction.extracted_at,
+            outdated=view.outdated,
+            values=[FieldValueResponse.from_value(v.value, v.label) for v in view.values],
+        )
 
 
 DEFAULT_SEARCH_PAGE_SIZE = 10
@@ -343,6 +615,53 @@ def search_filter(filters: SearchFilters | None) -> SearchFilter:
     return NO_FILTER if filters is None else filters.to_filter()
 
 
+class FieldKeyBody(BaseModel):
+    """A field of a template the caller may read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    template_id: UUID
+    key: str = _FIELD_KEY
+
+    def to_key(self) -> FieldKey:
+        return FieldKey(self.template_id, self.key)
+
+
+class FieldConditionBody(FieldKeyBody):
+    """Holds for documents whose value of the field satisfies the operator (REQ-SRCH-10).
+
+    Operators by type: text `equals` (case-insensitive), `contains`, `has_value`; number and
+    date `equals`, `at_least`, `below`, `has_value`; choice `equals`, `any_of`, `has_value`.
+    `has_value` takes no value, `any_of` one or more, the others exactly one."""
+
+    operator: FieldOperator
+    values: list[str | int | float] = Field(
+        default_factory=list,
+        max_length=ANY_OF_MAX,
+        description="Numbers as JSON numbers or text, dates as YYYY-MM-DD",
+        examples=[["1000"]],
+    )
+
+    def to_query(self) -> FieldQuery:
+        return FieldQuery(self.to_key(), self.operator, tuple(self.values))
+
+
+class FieldSortBody(FieldKeyBody):
+    descending: bool = False
+
+
+def search_fields(
+    conditions: list[FieldConditionBody] | None,
+    facets: list[FieldKeyBody] | None,
+    order: FieldSortBody | None,
+) -> FieldRequest:
+    return FieldRequest(
+        conditions=tuple(c.to_query() for c in conditions or ()),
+        facets=tuple(f.to_key() for f in facets or ()),
+        order=None if order is None else FieldSort(order.to_key(), order.descending),
+    )
+
+
 class SearchRequest(BaseModel):
     """A search over all repositories the Principal may search, or the listed ones."""
 
@@ -354,7 +673,7 @@ class SearchRequest(BaseModel):
         max_length=QUERY_MAX_LENGTH,
         description=(
             "Free text or an exact term, e.g. a contract number (REQ-SRCH-1); ranks the hits. "
-            "May be left out if `filter` is given."
+            "May be left out if `filter` or `fields` is given."
         ),
         examples=["2024-117"],
     )
@@ -396,6 +715,27 @@ class SearchRequest(BaseModel):
     filters: SearchFilters | None = Field(
         default=None, description="Narrow the search further (US-17)"
     )
+    fields: list[FieldConditionBody] | None = Field(
+        default=None,
+        max_length=FIELD_CONDITIONS_MAX,
+        description=(
+            "Only documents whose extracted values satisfy every condition (REQ-SRCH-10). A "
+            "field of a template the caller cannot read matches nothing; an unknown key is 422. "
+            "Without `query` and `filter`, the hits are the matching documents, newest first."
+        ),
+    )
+    field_facets: list[FieldKeyBody] | None = Field(
+        default=None,
+        max_length=FIELD_FACETS_MAX,
+        description="Count the hits per value of these text or choice fields (REQ-SRCH-11)",
+    )
+    order: FieldSortBody | None = Field(
+        default=None,
+        description=(
+            "Order the hits by this field's value instead of relevance; hits without a value "
+            "come last (REQ-SRCH-12)"
+        ),
+    )
     offset: int = Field(default=0, ge=0, description="Number of hits to skip")
     limit: int = Field(
         default=DEFAULT_SEARCH_PAGE_SIZE, ge=1, le=MAX_SEARCH_PAGE_SIZE, description="Page size"
@@ -403,9 +743,12 @@ class SearchRequest(BaseModel):
 
     @model_validator(mode="after")
     def _query_or_filter(self) -> Self:
-        if self.query is None and self.filter is None:
-            raise ValueError("Give a query, a filter or both.")
+        if self.query is None and self.filter is None and not self.fields:
+            raise ValueError("Give a query, a filter, field conditions or a combination.")
         return self
+
+    def field_request(self) -> FieldRequest:
+        return search_fields(self.fields, self.field_facets, self.order)
 
 
 class SearchHitResponse(BaseModel):
@@ -415,9 +758,15 @@ class SearchHitResponse(BaseModel):
     repository_name: str
     page: int = Field(description="Page of the best-matching passage (1-based)")
     excerpt: str = Field(description="Text around the match in the best-matching passage")
-    score: float = Field(description="Relevance; hits are ordered by it, descending")
+    score: float = Field(
+        description="Relevance; hits are ordered by it, descending, unless `order` is given"
+    )
     uploader: UploaderResponse
     uploaded_at: datetime
+    template_name: str | None = Field(description="The document's template, if it has one")
+    fields: list["HitFieldResponse"] = Field(
+        description="The document's extracted values, in template order (REQ-SRCH-13)"
+    )
 
     @classmethod
     def from_hit(cls, hit: SearchHit) -> "SearchHitResponse":
@@ -431,7 +780,25 @@ class SearchHitResponse(BaseModel):
             score=hit.score,
             uploader=UploaderResponse(id=hit.uploader_id, username=hit.uploader_username),
             uploaded_at=hit.uploaded_at,
+            template_name=hit.template_name,
+            fields=[HitFieldResponse.from_field(f) for f in hit.fields],
         )
+
+
+class HitFieldResponse(BaseModel):
+    key: str
+    label: str
+    type: FieldType
+    value: str = Field(description=_VALUE_DESCRIPTION)
+
+    @classmethod
+    def from_field(cls, value: HitField) -> "HitFieldResponse":
+        return cls(
+            key=value.key, label=value.label, type=value.type, value=format_value(value.value)
+        )
+
+
+SearchHitResponse.model_rebuild()
 
 
 class FacetValueResponse(BaseModel):
@@ -449,6 +816,37 @@ class FacetsResponse(BaseModel):
 
     repositories: list[FacetValueResponse]
     uploaders: list[FacetValueResponse]
+    fields: list["FieldFacetResponse"] = Field(
+        description="One per requested field facet, in request order (REQ-SRCH-11)"
+    )
+
+
+class FieldFacetValueResponse(BaseModel):
+    value: str
+    count: int = Field(description="Number of hits with this value")
+
+
+class FieldFacetResponse(BaseModel):
+    template_id: UUID
+    key: str
+    type: FieldType
+    values: list[FieldFacetValueResponse] = Field(
+        description="Most hits first, then by value; at most 20"
+    )
+    missing: int = Field(description="Number of hits without a value")
+
+    @classmethod
+    def from_facet(cls, facet: FieldFacet) -> "FieldFacetResponse":
+        return cls(
+            template_id=facet.field.template_id,
+            key=facet.field.key,
+            type=facet.field.type,
+            values=[FieldFacetValueResponse(value=v.value, count=v.count) for v in facet.values],
+            missing=facet.missing,
+        )
+
+
+FacetsResponse.model_rebuild()
 
 
 class SearchResponse(BaseModel):
@@ -476,6 +874,7 @@ class SearchResponse(BaseModel):
             facets=FacetsResponse(
                 repositories=[FacetValueResponse.from_value(v) for v in result.facets.repositories],
                 uploaders=[FacetValueResponse.from_value(v) for v in result.facets.uploaders],
+                fields=[FieldFacetResponse.from_facet(f) for f in result.facets.fields],
             ),
         )
 

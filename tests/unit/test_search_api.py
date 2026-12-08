@@ -123,6 +123,8 @@ def test_ac_7_3_hit_fields_and_order(api: Api) -> None:
         "score": first["score"],
         "uploader": {"id": str(api.users["bob"].id), "username": "bob"},
         "uploaded_at": api.documents["D1"].uploaded_at.isoformat().replace("+00:00", "Z"),
+        "template_name": None,
+        "fields": [],
     }
     assert first["page"] in (1, 3)
     assert TERM in first["excerpt"]
@@ -295,7 +297,7 @@ def test_empty_scope_returns_no_hits_without_querying_the_index(api: Api) -> Non
         "offset": 0,
         "limit": 10,
         "semantic": True,
-        "facets": {"repositories": [], "uploaders": []},
+        "facets": {"repositories": [], "uploaders": [], "fields": []},
     }
     assert api.search_index.calls == 0
     assert api.embedder.queries == []
