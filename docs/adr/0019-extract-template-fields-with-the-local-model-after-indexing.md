@@ -63,6 +63,7 @@ Rules:
    One row per document and field key holds the template ID, the field type, exactly one of `value_text`, `value_number` (numeric) and `value_date`, the page and whether it was set manually.
    A successful extraction replaces the document's non-manual values and records the template version in one transaction under the extraction row's lock; manual values are kept (REQ-EXT-9).
    Removing a field from a template deletes its values in the same transaction.
+   It also deletes the `fields` chunks of the template's documents, so no removed value stays searchable; the next extraction rebuilds them.
    B-tree indexes on (template, key, typed value) serve conditions, ordering and facets.
 7. **Values in matching.**
    After values change, the document gets one chunk of kind `fields` (sequence −1), whose text is the template name and one "label: value" line per value, embedded like other chunks; processing replaces only the chunks of kind `text`.
