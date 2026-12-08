@@ -55,6 +55,7 @@ Repository roles are hierarchical (Reader ⊂ Contributor ⊂ Repo Admin). A use
 | US-21 | S | Extract template fields from documents |
 | US-22 | S | Correct extracted values |
 | US-23 | S | Search by extracted fields |
+| US-24 | S | Follow-up questions and streamed answers |
 
 ### 3.2 Test data
 
@@ -219,12 +220,13 @@ All acceptance criteria start from the following base state, unless their **Give
 | US-12 | S | As a **developer of another system**, I want to access the API with an API key bound to a user, so that scripts can upload and search without interactive login. | REQ-AUT-3 |
 | US-16 | S | As a **Global Admin**, I want to enable or disable an external language model provider for answers for the whole system, so that we get faster or better answers when local hardware is too slow, and can stop sending passages out at any time. | REQ-ANS-5 |
 | US-17 | S | As a **Reader**, I want to narrow a search by repository, document name, uploader, upload time and kind of match, so that I can pick the right candidate documents among many hits. | REQ-SRCH-7, REQ-SRCH-8, REQ-SRCH-9 |
-| US-18 | S | As a **Reader**, I want to collect documents from several repositories into a named context and ask questions about only those documents, so that answers are based on the documents I chose. | REQ-CTX-1, REQ-CTX-2, REQ-CTX-3, REQ-CTX-4 |
+| US-18 | S | As a **Reader**, I want to collect documents, or single passages of them, from several repositories into a named context and ask questions about only those, so that answers are based on the documents and passages I chose. | REQ-CTX-1, REQ-CTX-2, REQ-CTX-3, REQ-CTX-4, REQ-CTX-5 |
 | US-19 | S | As a **Reader**, I want to see the passages I may read on a two-dimensional map of meaning and place a question in it, so that I understand why semantic search and answers find the passages they find. | REQ-MAP-1, REQ-MAP-2, REQ-MAP-3 |
 | US-20 | S | As a **Global Admin**, I want to define extraction templates such as "Invoice" with typed fields once for all repositories, and as a **Repo Admin**, I want to enable them for my repository, define templates of my own and set a default, so that documents of a kind carry the same structured data everywhere. | REQ-EXT-1, REQ-EXT-2, REQ-EXT-3, REQ-EXT-4 |
 | US-21 | S | As a **Contributor**, I want to choose a template when I upload a document, or later, and have its fields filled from the document automatically, so that I do not have to type invoice numbers, dates and amounts. | REQ-EXT-5, REQ-EXT-6, REQ-EXT-7, REQ-EXT-8, NFR-10 |
 | US-22 | S | As a **Contributor**, I want to correct or clear a wrongly extracted value of my document, so that search and other readers rely on correct data. | REQ-EXT-8, REQ-EXT-9 |
 | US-23 | S | As a **Reader**, I want to filter, count, sort and find documents by their extracted values, e.g. invoices of one vendor above 1,000 € in the third quarter, newest first, so that I find documents by what they are about, not only by their words. | REQ-SRCH-10, REQ-SRCH-11, REQ-SRCH-12, REQ-SRCH-13 |
+| US-24 | S | As a **Reader**, I want to ask follow-up questions that refer to earlier questions and answers, and to see an answer while it is being written, so that I can explore a topic in a conversation without restating it and without waiting for a blank screen. | REQ-ANS-6, REQ-ANS-7 |
 
 ## 4. Functional requirements
 
@@ -295,13 +297,16 @@ All acceptance criteria start from the following base state, unless their **Give
 - **REQ-ANS-3** [M] (US-13) Answers are subject to the same access restriction as search (REQ-ACL-5, REQ-ACL-6): only passages the Principal may currently find shall be used to generate the answer or appear as sources.
 - **REQ-ANS-4** [M] (US-13) If search returns no relevant passage for a question, the API shall state that no answer is available instead of generating one.
 - **REQ-ANS-5** [S] (US-16) The API shall allow a Global Admin to enable and disable answer generation by an external language model provider for the whole system, and to read the current setting. It shall be disabled by default. While it is disabled, no question or passage shall be sent outside the deployment; a change shall take effect with the next answer request.
+- **REQ-ANS-6** [S] (US-24) A question, also one about a context, may carry up to 3 earlier questions and answers of the conversation. The question shall then be answered as the standalone question the answer provider rewrites it to from them, as in REQ-ANS-1…5; the response shall contain that question. Earlier questions and answers are not stored, and they are sent outside the deployment only under the same condition as passages (REQ-ANS-5).
+- **REQ-ANS-7** [S] (US-24) The API shall also deliver an answer as a stream: the source references of the passages sent to the model first, then the answer text in pieces as it is generated, then the same final response as without streaming. A failure during generation shall end the stream with an error in the format of NFR-8; a failure before generation shall be returned as an error response as without streaming.
 
 ### 4.7 Contexts
 
-- **REQ-CTX-1** [S] (US-18) The API shall allow every user to create, list, rename and delete their own contexts: named selections (name of 1–100 characters) of at most 100 documents. A context is visible only to its owner; for every other user, Global Admins included, it does not exist (404). Deleting a context removes it physically; the documents are not affected.
+- **REQ-CTX-1** [S] (US-18) The API shall allow every user to create, list, rename and delete their own contexts: named selections (name of 1–100 characters) of at most 100 documents and at most 100 single passages (REQ-CTX-5). A context is visible only to its owner; for every other user, Global Admins included, it does not exist (404). Deleting a context removes it physically; the documents are not affected.
 - **REQ-CTX-2** [S] (US-18) The API shall allow the owner to add to a context any active document they may read, from any of their repositories, and to remove any document from it. Adding a document the owner may not read shall return 404.
-- **REQ-CTX-3** [S] (US-18) Reading a context shall list only the documents its owner may currently read (REQ-ACL-5, REQ-ACL-6), and the number of selected documents that are currently not available. Access changes shall not change the stored selection.
-- **REQ-CTX-4** [S] (US-18) The API shall accept a question about a context and answer it as in REQ-ANS-1…4, generated only from passages of the context's documents that the owner may currently search. If none of them is available or none has a relevant passage, the API shall state that no answer is available.
+- **REQ-CTX-3** [S] (US-18) Reading a context shall list only the documents and passages of documents its owner may currently read (REQ-ACL-5, REQ-ACL-6), and the number of selected documents and passages that are currently not available. Access changes shall not change the stored selection.
+- **REQ-CTX-4** [S] (US-18) The API shall accept a question about a context and answer it as in REQ-ANS-1…4, generated only from passages of the context's documents and from its single passages that the owner may currently search. Since the owner chose them, the passages need no relevance to the question (REQ-ANS-4 does not apply): the best-ranked ones that fit the prompt are sent to the model, which states when they do not answer the question. If none of them is available, the API shall state that no answer is available.
+- **REQ-CTX-5** [S] (US-18) The API shall allow the owner to add to a context a single passage of a search hit (the hit's best passage) of an active document they may read, without the rest of the document, and to remove it. Adding a passage that does not exist or of a document the owner may not read shall return 404. A selected passage is removed from the context when its document is processed again.
 
 ### 4.8 Passage map
 

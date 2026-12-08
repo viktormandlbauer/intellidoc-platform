@@ -1,7 +1,8 @@
 """Contract of the ContextRepository port (ADR-0017), for the in-memory and the PostgreSQL adapter.
 
-A context stores document IDs only; the repository returns selected documents whatever their
-state, and the use case decides which are available.
+A context stores document and chunk IDs only; the repository returns selected documents and
+passages whatever their state, and the use case decides which are available. A selected passage
+goes away with its chunk.
 """
 
 from dataclasses import replace
@@ -12,7 +13,13 @@ import pytest
 
 from intellidoc_platform.application.ports import UnitOfWorkFactory
 from intellidoc_platform.domain.contexts import Context
-from intellidoc_platform.domain.documents import Document, ProcessingStatus
+from intellidoc_platform.domain.documents import (
+    Chunk,
+    ChunkKind,
+    Document,
+    ProcessingStatus,
+    TextSearchConfig,
+)
 from intellidoc_platform.domain.repositories import Repository, RepositoryName
 from intellidoc_platform.domain.users import User
 from tests.helpers import add_users, make_user
@@ -157,3 +164,98 @@ def test_changes_are_rolled_back_without_commit(
 
     with unit_of_work() as uow:
         assert uow.contexts.get(context.id) is None
+
+
+def _chunks(unit_of_work: UnitOfWorkFactory, document: Document, count: int) -> list[Chunk]:
+    chunks = [
+        Chunk(
+            id=uuid4(),
+            document_id=document.id,
+            seq=seq,
+            page=seq + 1,
+            text=f"Seite {seq + 1}",
+            headings=("Vertrag",),
+            text_search_config=TextSearchConfig.GERMAN,
+        )
+        for seq in range(count)
+    ]
+    with unit_of_work() as uow:
+        uow.chunks.replace(document.id, chunks)
+        uow.commit()
+    return chunks
+
+
+def test_a_chunk_is_found_by_id(unit_of_work: UnitOfWorkFactory, owner: User) -> None:
+    document = _document(unit_of_work, _repository(unit_of_work, "Legal"), owner)
+    first, _ = _chunks(unit_of_work, document, 2)
+
+    with unit_of_work() as uow:
+        assert uow.chunks.get(first.id) == first
+        assert uow.chunks.get(uuid4()) is None
+
+
+def test_selected_passages_in_order_with_document_and_repository(
+    unit_of_work: UnitOfWorkFactory, owner: User
+) -> None:
+    closed = _repository(unit_of_work, "Closed", active=False)
+    document = _document(unit_of_work, closed, owner, active=False)
+    first, second, _ = _chunks(unit_of_work, document, 3)
+    context = _context(unit_of_work, owner)
+
+    with unit_of_work() as uow:
+        uow.contexts.add_passage(context.id, second.id, T0)
+        uow.contexts.add_passage(context.id, first.id, T0 + timedelta(seconds=1))
+        uow.contexts.add_passage(context.id, second.id, T0 + timedelta(seconds=2))  # no-op
+        uow.commit()
+
+    with unit_of_work() as uow:
+        selected = uow.contexts.list_passages(context.id)
+        counts = uow.contexts.count_passages([context.id, uuid4()])
+    assert [s.chunk.id for s in selected] == [second.id, first.id]
+    assert selected[0].added_at == T0
+    assert selected[0].chunk.text == "Seite 2"
+    assert selected[0].chunk.page == 2
+    assert selected[0].chunk.kind is ChunkKind.TEXT
+    assert selected[0].document == document
+    assert selected[0].repository == closed
+    assert counts[context.id] == 2
+    assert list(counts.values())[1] == 0
+
+
+def test_remove_passage_and_delete_context(unit_of_work: UnitOfWorkFactory, owner: User) -> None:
+    document = _document(unit_of_work, _repository(unit_of_work, "Legal"), owner)
+    first, second = _chunks(unit_of_work, document, 2)
+    context = _context(unit_of_work, owner)
+    with unit_of_work() as uow:
+        uow.contexts.add_passage(context.id, first.id, T0)
+        uow.contexts.add_passage(context.id, second.id, T0)
+        uow.commit()
+
+    with unit_of_work() as uow:
+        uow.contexts.remove_passage(context.id, first.id)
+        uow.contexts.remove_passage(context.id, uuid4())
+        uow.commit()
+    with unit_of_work() as uow:
+        assert [s.chunk.id for s in uow.contexts.list_passages(context.id)] == [second.id]
+
+    with unit_of_work() as uow:
+        uow.contexts.delete(context.id)
+        uow.commit()
+    with unit_of_work() as uow:
+        assert uow.contexts.list_passages(context.id) == []
+        assert uow.chunks.get(second.id) is not None
+
+
+def test_a_passage_goes_away_with_its_chunk(unit_of_work: UnitOfWorkFactory, owner: User) -> None:
+    document = _document(unit_of_work, _repository(unit_of_work, "Legal"), owner)
+    (chunk,) = _chunks(unit_of_work, document, 1)
+    context = _context(unit_of_work, owner)
+    with unit_of_work() as uow:
+        uow.contexts.add_passage(context.id, chunk.id, T0)
+        uow.commit()
+
+    _chunks(unit_of_work, document, 1)  # processed again: new chunk IDs
+
+    with unit_of_work() as uow:
+        assert uow.contexts.list_passages(context.id) == []
+        assert uow.contexts.count_passages([context.id]) == {context.id: 0}

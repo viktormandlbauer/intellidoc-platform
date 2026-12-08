@@ -8,7 +8,10 @@
 }
 
 :80 {
-	encode zstd gzip
+	# Streamed answers (ADR-0020) are not compressed, so every piece reaches the client at once;
+	# the reverse proxy flushes text/event-stream responses immediately.
+	@compressible not path /api/v1/answers/stream /api/v1/contexts/*/answers/stream
+	encode @compressible zstd gzip
 
 	# Above the API's upload limit plus its multipart allowance, so the API, not the proxy,
 	# answers an oversized upload with 413 in its JSON error format (ADR-0012).

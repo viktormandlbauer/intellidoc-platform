@@ -16,6 +16,8 @@ erDiagram
     USER ||--o{ CONTEXT : owns
     CONTEXT ||--o{ CONTEXT_DOCUMENT : selects
     DOCUMENT ||--o{ CONTEXT_DOCUMENT : "is selected in"
+    CONTEXT ||--o{ CONTEXT_PASSAGE : selects
+    CHUNK ||--o{ CONTEXT_PASSAGE : "is selected in"
     REPOSITORY |o--o{ EXTRACTION_TEMPLATE : "owns (none: global)"
     REPOSITORY ||--o{ REPOSITORY_TEMPLATE : enables
     EXTRACTION_TEMPLATE ||--o{ REPOSITORY_TEMPLATE : "is enabled in"
@@ -151,6 +153,12 @@ erDiagram
         timestamp added_at
     }
 
+    CONTEXT_PASSAGE {
+        id context_id PK, FK
+        id chunk_id PK, FK "ON DELETE CASCADE"
+        timestamp added_at
+    }
+
     SYSTEM_SETTING {
         string name PK "answer_provider"
         string value "local or external"
@@ -172,7 +180,7 @@ erDiagram
 - A chunk belongs to one document and carries the page of its passage. The worker replaces all chunks of a document and sets it `indexed` in one transaction that locks the document row and checks that it is active and the attempt is current, so reprocessing never duplicates chunks.
 - Indexes on `CHUNK`: GIN on `tsv` and on `tsv_simple`, GIN `pg_trgm` on `text`, HNSW (cosine) on `embedding`, and a unique B-tree on `document_id, seq`. Every search sub-query joins `CHUNK → DOCUMENT → REPOSITORY` and filters on the repository scope, active document, status `indexed`, and active repository. The vector sub-query uses only chunks whose `embedding_model` is the configured model.
 - `embedding` and `embedding_model` are both set or both empty. Chunks indexed before the embedding model was added (phase 4a) have neither; their documents are found only lexically until they are reprocessed ([ADR-0014](../docs/adr/0014-use-bge-m3-as-embedding-model.md)).
-- A context belongs to one user and holds at most 100 documents, each once, from any repositories. It stores only document IDs: whether a selected document is shown or used for an answer is decided on every request from the owner's current roles and the document's and repository's state ([ADR-0017](../docs/adr/0017-answer-questions-about-saved-contexts-through-filtered-search.md)). Deleting a context deletes its rows; documents are never deleted, so `CONTEXT_DOCUMENT` keeps its foreign key to them.
+- A context belongs to one user and holds at most 100 documents, each once, from any repositories. It stores only document IDs: whether a selected document is shown or used for an answer is decided on every request from the owner's current roles and the document's and repository's state ([ADR-0017](../docs/adr/0017-answer-questions-about-saved-contexts-through-filtered-search.md)). Deleting a context deletes its rows; documents are never deleted, so `CONTEXT_DOCUMENT` keeps its foreign key to them. A context also holds at most 100 single passages (`CONTEXT_PASSAGE`, text chunks only); a passage's availability is decided by its document, and the row goes away with its chunk when processing replaces the document's chunks (`ON DELETE CASCADE`, index on `chunk_id`; ADR-0017, rule 9).
 - Extraction templates are global (no repository) or belong to one repository; names of active templates are unique case-insensitively per repository and among the global ones. A field's key and type never change; every other change increases the version. `REPOSITORY_TEMPLATE` lists the global templates a repository has enabled; a repository's default template is one of its own active templates or an enabled active global one ([ADR-0019](../docs/adr/0019-extract-template-fields-with-the-local-model-after-indexing.md)).
 - A document has a `DOCUMENT_EXTRACTION` row exactly when it has a template. Its enqueue generation and attempt work like the document's for processing, for outbox rows of kind `extract`. Each `FIELD_VALUE` row holds exactly one typed value; a successful extraction replaces the rows that are not `manual`. B-tree indexes on `(template_id, field_key, value_text)`, `(template_id, field_key, value_number)` and `(template_id, field_key, value_date)` serve field conditions, order and facets.
 - A document has at most one chunk of kind `fields`, with `seq` −1; processing replaces only the chunks of kind `text`. Answers and the passage map use only chunks of kind `text`.

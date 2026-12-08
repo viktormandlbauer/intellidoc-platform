@@ -9,7 +9,9 @@ Until it does, the tests below use fixture documents and questions; the evaluati
 confirm both criteria with real questions and tune the answer threshold.
 """
 
+import json
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4
@@ -17,12 +19,13 @@ from uuid import UUID, uuid4
 import httpx2
 import pytest
 
+from intellidoc_platform.adapters.outbound.memory.answers import cite_first_passage
 from intellidoc_platform.adapters.outbound.memory.processing import hash_vector
 from intellidoc_platform.application.answers import (
     DEFAULT_ANSWER_TIMEOUT_SECONDS,
     DEFAULT_MAX_OUTPUT_TOKENS,
 )
-from intellidoc_platform.domain.answers import Prompt
+from intellidoc_platform.domain.answers import REWRITE_MAX_TOKENS, Prompt
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -243,6 +246,7 @@ def test_ac_13_5_erin_gets_no_answer_without_retrieval_or_model_call(world: Api)
         "message": body["message"],
         "sources": [],
         "semantic": True,
+        "search_question": None,
     }
     assert "No answer is available" in body["message"]
     assert world.search_index.calls == index_calls
@@ -423,3 +427,193 @@ def test_asking_needs_authentication(world: Api) -> None:
 
     assert response.status_code == 401
     assert response.json()["code"] == "unauthenticated"
+
+
+# --- ADR-0020: streamed answers ---------------------------------------------------------------
+
+
+def _stream(api: Api, username: str, question: str = QUESTION, **body: Any) -> httpx2.Response:
+    return api.client.post(
+        "/answers/stream", json={"question": question, **body}, headers=api.headers(username)
+    )
+
+
+def _events(response: httpx2.Response) -> list[tuple[str, Any]]:
+    """The server-sent events of a stream as (name, data)."""
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = []
+    for block in response.text.split("\n\n"):
+        if not block.strip():
+            continue
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+def test_a_streamed_answer_starts_with_sources_and_ends_with_the_final_answer(
+    world: Api,
+) -> None:
+    world.answer_model.reply = lambda prompt: "Drei Monate [1] laut [7] Vertrag."
+
+    events = _events(_stream(world, "carol"))
+
+    names = [name for name, _ in events]
+    assert names[0] == "start"
+    assert names[-1] == "done"
+    assert set(names[1:-1]) == {"delta"}
+    start, done = events[0][1], events[-1][1]
+    assert [s["cited"] for s in start["sources"]] == [False] * len(start["sources"])
+    assert {s["document_id"] for s in start["sources"]} == _ids(world, "D1")
+    assert start["search_question"] is None
+    # The pieces are the raw reply; the final answer has the unknown marker removed.
+    assert "".join(data["text"] for name, data in events if name == "delta") == (
+        "Drei Monate [1] laut [7] Vertrag."
+    )
+    assert done == _body(_ask(world, "carol"))
+    assert done["answer"] == "Drei Monate [1] laut Vertrag."
+    assert done["sources"][0]["cited"] is True
+
+
+def test_a_stream_without_a_relevant_passage_holds_only_done(world: Api) -> None:
+    events = _events(_stream(world, "carol", UNANSWERABLE))
+
+    assert [name for name, _ in events] == ["done"]
+    assert events[0][1]["answered"] is False
+    assert world.answer_model.prompts == []
+
+
+def test_errors_before_generation_keep_their_status(world: Api) -> None:
+    world.system_settings.values["answer_provider"] = "external"
+
+    _assert_503(_stream(world, "carol"), "answer_provider_unavailable")
+    assert _stream(world, "carol", "").status_code == 422
+    assert world.client.post("/answers/stream", json={"question": QUESTION}).status_code == 401
+
+
+def test_a_model_failing_during_the_stream_ends_it_with_an_error_event(world: Api) -> None:
+    world.answer_model.fail_after_pieces = 2
+
+    events = _events(_stream(world, "carol"))
+
+    assert [name for name, _ in events] == ["start", "delta", "delta", "error"]
+    assert events[-1][1]["code"] == "answer_model_unavailable"
+    # The concurrency slot was released: further answers can be generated.
+    world.answer_model.fail_after_pieces = None
+    for _ in range(ANSWER_CONCURRENCY + 1):
+        assert _events(_stream(world, "carol"))[-1][0] == "done"
+
+
+def test_a_stream_beyond_the_concurrency_limit_gets_503(world: Api) -> None:
+    world.answer_model.hold.clear()
+    headers = world.headers("carol")
+    responses: list[httpx2.Response] = []
+
+    def ask() -> None:
+        responses.append(
+            world.client.post("/answers/stream", json={"question": QUESTION}, headers=headers)
+        )
+
+    threads = [threading.Thread(target=ask) for _ in range(ANSWER_CONCURRENCY)]
+    for thread in threads:
+        thread.start()
+    try:
+        for _ in threads:
+            assert world.answer_model.waiting.acquire(timeout=10)
+
+        _assert_503(_stream(world, "carol"), "answer_model_busy")
+    finally:
+        world.answer_model.hold.set()
+        for thread in threads:
+            thread.join(timeout=10)
+
+    assert [_events(r)[-1][0] for r in responses] == ["done"] * ANSWER_CONCURRENCY
+
+
+def test_a_stream_uses_only_passages_the_principal_may_search(world: Api) -> None:
+    events = _events(_stream(world, "dave"))
+
+    assert {s["document_id"] for s in events[0][1]["sources"]} == _ids(world, "R2")
+    assert _sent_documents(world) == {world.documents["R2"].id}
+
+
+# --- REQ-ANS-6: follow-up questions -----------------------------------------------------------
+
+FOLLOW_UP = "Und wie lang ist sie?"
+HISTORY = [{"question": "Was regelt der Rahmenvertrag 2024-117?", "answer": "Ersatzteile [1]."}]
+
+
+def _rewrite_to(question: str) -> Callable[[Prompt], str]:
+    """A model that rewrites every follow-up to ``question`` and answers from passage [1]."""
+
+    def reply(prompt: Prompt) -> str:
+        return question if not prompt.passages else cite_first_passage(prompt)
+
+    return reply
+
+
+def test_a_follow_up_is_rewritten_searched_and_answered_as_a_standalone_question(
+    world: Api,
+) -> None:
+    world.answer_model.reply = _rewrite_to(QUESTION)
+
+    body = _body(_ask(world, "carol", FOLLOW_UP, history=HISTORY))
+
+    assert body["answered"] is True
+    assert body["search_question"] == QUESTION
+    assert _source_documents(body) == _ids(world, "D1")
+    rewrite, answer = world.answer_model.prompts
+    assert rewrite.passages == ()
+    assert "Ersatzteile." in rewrite.user
+    assert FOLLOW_UP in rewrite.user
+    assert world.embedder.queries[-1] == QUESTION
+    assert f"Question: {QUESTION}" in answer.user
+    assert world.answer_model.calls[0][0] == REWRITE_MAX_TOKENS
+
+
+def test_without_history_there_is_no_rewrite(world: Api) -> None:
+    body = _body(_ask(world, "carol"))
+
+    assert body["search_question"] is None
+    assert len(world.answer_model.prompts) == 1
+
+
+def test_a_follow_up_without_a_relevant_passage_has_no_answer(world: Api) -> None:
+    world.answer_model.reply = _rewrite_to(UNANSWERABLE)
+
+    body = _body(_ask(world, "carol", FOLLOW_UP, history=HISTORY))
+
+    assert body["answered"] is False
+    assert body["search_question"] == UNANSWERABLE
+    assert len(world.answer_model.prompts) == 1
+
+
+def test_a_streamed_follow_up_reports_the_rewritten_question(world: Api) -> None:
+    world.answer_model.reply = _rewrite_to(QUESTION)
+
+    events = _events(_stream(world, "carol", FOLLOW_UP, history=HISTORY))
+
+    assert events[0][1]["search_question"] == QUESTION
+    assert events[-1][1]["search_question"] == QUESTION
+
+
+def test_a_failing_rewrite_gives_503(world: Api) -> None:
+    world.answer_model.available = False
+
+    _assert_503(_ask(world, "carol", FOLLOW_UP, history=HISTORY), "answer_model_unavailable")
+    _assert_503(_stream(world, "carol", FOLLOW_UP, history=HISTORY), "answer_model_unavailable")
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        HISTORY * 4,
+        [{"question": "", "answer": "x"}],
+        [{"question": "Frage?", "answer": "x" * 4001}],
+        [{"question": "Frage?"}],
+        [{"question": "Frage?", "answer": "x", "extra": 1}],
+    ],
+)
+def test_the_history_is_validated(world: Api, history: list[dict[str, Any]]) -> None:
+    assert _ask(world, "carol", FOLLOW_UP, history=history).status_code == 422
+    assert world.answer_model.prompts == []

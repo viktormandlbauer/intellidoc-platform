@@ -1,14 +1,16 @@
-"""Use case of US-13: generated answers with page-level sources (ADR-0010).
+"""Use case of US-13: generated answers with page-level sources (ADR-0010, ADR-0020).
 
-Retrieve → keep relevant passages → select the provider → build the prompt → generate → attach
-sources. Passages come only from the passage operation of search, with the Principal's
-repository scope read in the same request (REQ-ANS-1, REQ-ANS-3); there is no second retrieval
-path. Without a relevant passage the model is not called (REQ-ANS-4).
+(Rewrite a follow-up question) → retrieve → keep relevant passages → select the provider → build
+the prompt → generate, at once or streamed → attach sources. Passages come only from the passage
+operation of search, with the Principal's repository scope read in the same request (REQ-ANS-1,
+REQ-ANS-3); there is no second retrieval path. Without a relevant passage the answer model is not
+called (REQ-ANS-4); a follow-up question is rewritten before retrieval, so that call happens
+even then (REQ-ANS-6).
 """
 
 import logging
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -20,14 +22,19 @@ from intellidoc_platform.application.ports import (
 from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.domain.answers import (
     ANSWER_PROVIDER_SETTING,
+    REWRITE_MAX_TOKENS,
     AnswerProvider,
     Prompt,
     PromptLimits,
     Source,
+    Turn,
     attach_sources,
     build_prompt,
+    build_rewrite_prompt,
+    conversation,
     is_relevant,
     question_text,
+    standalone_question,
 )
 from intellidoc_platform.domain.errors import ServiceUnavailable
 from intellidoc_platform.domain.search import NO_FILTER, SearchFilter
@@ -112,10 +119,50 @@ class AnswerResult:
     semantic: bool
     """Whether retrieval used the question's vector; ``False`` if it could not be embedded,
     then only passages with an exact-term match can be relevant."""
+    search_question: str | None = None
+    """The standalone question a follow-up question was rewritten to and answered as
+    (REQ-ANS-6); ``None`` for a question without earlier turns."""
 
     @property
     def answered(self) -> bool:
         return self.answer is not None
+
+
+@dataclass(frozen=True)
+class AnswerStarted:
+    """Generation has begun: the passages sent to the model, none cited yet (ADR-0020)."""
+
+    sources: list[Source]
+    semantic: bool
+    search_question: str | None
+
+
+@dataclass(frozen=True)
+class AnswerDelta:
+    """The next piece of the answer text as the model generates it, before unknown ``[n]``
+    markers are removed."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class AnswerFinished:
+    """The final answer, as ``answer`` returns it; the last event of every stream."""
+
+    result: AnswerResult
+
+
+AnswerEvent = AnswerStarted | AnswerDelta | AnswerFinished
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    """Retrieval is done and passages are relevant: what generation needs."""
+
+    model: AnswerModel
+    prompt: Prompt
+    semantic: bool
+    search_question: str | None
 
 
 class QuestionAnswering:
@@ -141,30 +188,115 @@ class QuestionAnswering:
         repository_ids: Collection[UUID] | None = None,
         *,
         filters: SearchFilter = NO_FILTER,
+        history: Sequence[Turn] = (),
     ) -> AnswerResult:
         """An answer generated only from relevant passages the Principal may currently find.
 
-        REQ-ANS-1..4, REQ-CTX-4. A requested repository without a role gives ``NotFound`` as in
-        search; an empty scope or a filter that matches nothing gives "no answer available"
-        without retrieval. ``filters`` narrows the passages like a search (ADR-0017); its
-        minimum similarity can only raise the relevance threshold.
+        REQ-ANS-1..4, REQ-ANS-6, REQ-CTX-4. A requested repository without a role gives
+        ``NotFound`` as in search; an empty scope or a filter that matches nothing gives "no
+        answer available" without retrieval. ``filters`` narrows the passages like a search
+        (ADR-0017); its minimum similarity can only raise the relevance threshold, and a chosen
+        selection (a context) is used without it (ADR-0017, rule 10). With
+        ``history``, the question is a follow-up: the model first rewrites it into a standalone
+        question, which is searched and answered instead (ADR-0020).
         """
+        prepared = self._prepare(principal, question, repository_ids, filters, history)
+        if isinstance(prepared, AnswerResult):
+            return prepared
+        reply = self._generate(prepared.model, prepared.prompt, self._limits.max_output_tokens)
+        return _finish(reply, prepared)
+
+    def stream(
+        self,
+        principal: Principal,
+        question: str,
+        repository_ids: Collection[UUID] | None = None,
+        *,
+        filters: SearchFilter = NO_FILTER,
+        history: Sequence[Turn] = (),
+    ) -> Iterator[AnswerEvent]:
+        """The answer of ``answer`` as events (ADR-0020): ``AnswerStarted``, ``AnswerDelta``
+        for every piece of text, then ``AnswerFinished``; or only ``AnswerFinished`` if no
+        answer is available.
+
+        Everything that can fail before generation (scope, rewrite, retrieval, provider,
+        concurrency limit) raises on the first ``next``, so a caller can still answer with an
+        error status. ``AnswerModelUnavailable`` can also come later, between pieces. The
+        concurrency slot is held from the first event until the stream ends or is closed.
+        """
+        prepared = self._prepare(principal, question, repository_ids, filters, history)
+        if isinstance(prepared, AnswerResult):
+            yield AnswerFinished(prepared)
+            return
+        if not self._slots.acquire(blocking=False):
+            logger.warning("Answer rejected: the concurrency limit is reached")
+            raise AnswerModelBusy()
+        parts: list[str] = []
+        try:
+            yield AnswerStarted(
+                sources=attach_sources("", prepared.prompt.passages)[1],
+                semantic=prepared.semantic,
+                search_question=prepared.search_question,
+            )
+            pieces = prepared.model.stream(
+                prepared.prompt,
+                max_tokens=self._limits.max_output_tokens,
+                timeout=self._limits.timeout_seconds,
+            )
+            try:
+                for piece in pieces:
+                    parts.append(piece)
+                    yield AnswerDelta(piece)
+            except AnswerModelFailed as error:
+                logger.warning("Answer generation failed: %s", error)
+                raise AnswerModelUnavailable() from None
+        finally:
+            self._slots.release()
+        yield AnswerFinished(_finish("".join(parts), prepared))
+
+    def _prepare(
+        self,
+        principal: Principal,
+        question: str,
+        repository_ids: Collection[UUID] | None,
+        filters: SearchFilter,
+        history: Sequence[Turn],
+    ) -> "AnswerResult | _Prepared":
+        """Rewrite a follow-up, retrieve, keep relevant passages, select the model and build
+        the prompt; "no answer available" if no passage is relevant."""
         text = question_text(question)
+        turns = conversation(history)
+        search_question = self._rewrite(text, turns) if turns else None
+        query = search_question or text
         retrieved = self._search.passages(
-            principal, text, repository_ids, filters=filters, limit=self._limits.candidates
+            principal, query, repository_ids, filters=filters, limit=self._limits.candidates
         )
-        threshold = filters.min_similarity_above(self._limits.min_similarity)
-        relevant = [passage for passage in retrieved.passages if is_relevant(passage, threshold)]
+        if filters.chosen:
+            # The user chose these passages (a context): they rank, but none is dropped.
+            relevant = list(retrieved.passages)
+        else:
+            threshold = filters.min_similarity_above(self._limits.min_similarity)
+            relevant = [p for p in retrieved.passages if is_relevant(p, threshold)]
         if not relevant:
-            return AnswerResult(answer=None, sources=[], semantic=retrieved.semantic)
+            return AnswerResult(
+                answer=None,
+                sources=[],
+                semantic=retrieved.semantic,
+                search_question=search_question,
+            )
+        return _Prepared(
+            model=self._select_model(),
+            prompt=build_prompt(query, relevant, self._limits.prompt),
+            semantic=retrieved.semantic,
+            search_question=search_question,
+        )
+
+    def _rewrite(self, question: str, turns: Sequence[Turn]) -> str:
+        """The follow-up question as a standalone question, by the selected provider, which
+        gets the conversation as it gets passages (REQ-ANS-5, REQ-ANS-6)."""
         model = self._select_model()
-        prompt = build_prompt(text, relevant, self._limits.prompt)
-        reply = self._generate(model, prompt)
-        answer, sources = attach_sources(reply, prompt.passages)
-        if not answer:
-            logger.warning("The answer model sent an empty answer")
-            raise AnswerModelUnavailable()
-        return AnswerResult(answer=answer, sources=sources, semantic=retrieved.semantic)
+        reply = self._generate(model, build_rewrite_prompt(turns, question), REWRITE_MAX_TOKENS)
+        return standalone_question(reply, question)
 
     def _select_model(self) -> AnswerModel:
         """The model of the provider the setting names, read now, without a cache (ADR-0010).
@@ -189,15 +321,13 @@ class QuestionAnswering:
             raise AnswerProviderUnavailable()
         return model
 
-    def _generate(self, model: AnswerModel, prompt: Prompt) -> str:
+    def _generate(self, model: AnswerModel, prompt: Prompt, max_tokens: int) -> str:
         if not self._slots.acquire(blocking=False):
             logger.warning("Answer rejected: the concurrency limit is reached")
             raise AnswerModelBusy()
         try:
             return model.generate(
-                prompt,
-                max_tokens=self._limits.max_output_tokens,
-                timeout=self._limits.timeout_seconds,
+                prompt, max_tokens=max_tokens, timeout=self._limits.timeout_seconds
             )
         except AnswerModelFailed as error:
             # The adapter's message describes the failure, never the prompt or the answer.
@@ -205,3 +335,17 @@ class QuestionAnswering:
             raise AnswerModelUnavailable() from None
         finally:
             self._slots.release()
+
+
+def _finish(reply: str, prepared: _Prepared) -> AnswerResult:
+    """The model's reply with sources attached; an empty answer is a model failure."""
+    answer, sources = attach_sources(reply, prepared.prompt.passages)
+    if not answer:
+        logger.warning("The answer model sent an empty answer")
+        raise AnswerModelUnavailable()
+    return AnswerResult(
+        answer=answer,
+        sources=sources,
+        semantic=prepared.semantic,
+        search_question=prepared.search_question,
+    )

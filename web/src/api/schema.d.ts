@@ -385,11 +385,45 @@ export interface paths {
          *     (`answered` false) and no answer is generated (REQ-ANS-4). A listed repository without a role
          *     returns 404. `filters` narrows the passages as in `/search`.
          *
+         *     With `history`, the question is a follow-up: it is first rewritten into a standalone
+         *     question from the conversation, and that question is searched and answered (REQ-ANS-6).
+         *
          *     503 if the answer provider cannot be determined, the answer model is unavailable or does not
          *     answer in time, or too many answers are being generated at once. Generating an answer can
-         *     take up to a minute with the local model on CPU.
+         *     take up to a minute with the local model on CPU; `/answers/stream` shows it as it is written.
          */
         post: operations["answer_api_v1_answers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/answers/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask a question, streaming the answer (Reader)
+         * @description The answer of `/answers` as server-sent events, so it can be shown while it is written
+         *     (ADR-0020):
+         *
+         *     * `start`: `{"sources": [...], "semantic": ..., "search_question": ...}`, the passages sent
+         *       to the model, none cited yet;
+         *     * `delta`: `{"text": "..."}`, the next piece of the answer, repeated;
+         *     * `done`: the final `AnswerResponse` of `/answers`, whose `answer` replaces the pieces (markers
+         *       to unknown passages removed, cited sources marked);
+         *     * `error`: an `ErrorResponse` if the model fails after `start`; the stream ends there.
+         *
+         *     Without a relevant passage the stream holds only `done` with `answered` false. Errors before
+         *     generation starts return their status as for `/answers`.
+         */
+        post: operations["answer_stream_api_v1_answers_stream_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -475,6 +509,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contexts/{context_id}/passages/{passage_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add a single passage to a context
+         * @description Selects one passage (a search hit's `passage_id`) of a document the caller may read,
+         *     without the rest of the document; selecting it again changes nothing (REQ-CTX-5). Questions
+         *     about the context then also search this passage. 404 if the passage does not exist or the
+         *     caller cannot read its document, 409 if the context holds 100 passages already. A passage
+         *     goes away when its document is processed again.
+         */
+        put: operations["add_context_passage_api_v1_contexts__context_id__passages__passage_id__put"];
+        post?: never;
+        /**
+         * Remove a single passage from a context
+         * @description Removes the passage from the selection; removing one that is not selected changes
+         *     nothing. Returns the context.
+         */
+        delete: operations["remove_context_passage_api_v1_contexts__context_id__passages__passage_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contexts/{context_id}/answers": {
         parameters: {
             query?: never;
@@ -486,12 +549,34 @@ export interface paths {
         put?: never;
         /**
          * Ask a question about a context
-         * @description A generated answer from the context's documents only, with a source for every passage
-         *     (REQ-CTX-4). Retrieval, relevance rule and limits are those of `/answers`: only passages of
+         * @description A generated answer from the context's documents and passages only, with a source for
+         *     every passage (REQ-CTX-4, REQ-CTX-5). Retrieval, relevance rule, limits and follow-up
+         *     questions (`history`) are those of `/answers`: only selected passages and passages of
          *     selected documents the caller may currently search are used, and without a relevant one no
          *     answer is available (`answered` false). 503 as for `/answers`.
          */
         post: operations["ask_context_api_v1_contexts__context_id__answers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contexts/{context_id}/answers/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask a question about a context, streaming the answer
+         * @description The answer of `/contexts/{context_id}/answers` as the server-sent events of
+         *     `/answers/stream` (ADR-0020).
+         */
+        post: operations["ask_context_stream_api_v1_contexts__context_id__answers_stream_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -799,6 +884,11 @@ export interface components {
             repository_ids?: string[] | null;
             /** @description Narrow the passages like a search (US-17); a minimum similarity can only make the relevance rule stricter */
             filters?: components["schemas"]["SearchFilters"] | null;
+            /**
+             * History
+             * @description The last questions and answers of the conversation, oldest first, if the question is a follow-up (REQ-ANS-6). The question is then first rewritten into a standalone question by the answer provider, which also gets these turns; that question is searched and answered and returned as `search_question`.
+             */
+            history?: components["schemas"]["TurnRequest"][];
         };
         /** AnswerResponse */
         AnswerResponse: {
@@ -827,6 +917,11 @@ export interface components {
              * @description false if the question could not be embedded: only passages containing the question's exact terms were considered (ADR-0010)
              */
             semantic: boolean;
+            /**
+             * Search Question
+             * @description The standalone question a follow-up question was rewritten to and answered as; null without `history`
+             */
+            search_question?: string | null;
         };
         /** AnswerSourceResponse */
         AnswerSourceResponse: {
@@ -925,6 +1020,44 @@ export interface components {
             /** Limit */
             limit: number;
         };
+        /** ContextPassageResponse */
+        ContextPassageResponse: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The passage (chunk) ID
+             */
+            id: string;
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /** Document Name */
+            document_name: string;
+            /**
+             * Repository Id
+             * Format: uuid
+             */
+            repository_id: string;
+            /** Repository Name */
+            repository_name: string;
+            /**
+             * Page
+             * @description Page of the passage (1-based)
+             */
+            page: number;
+            /**
+             * Text
+             * @description The whole passage, headings included
+             */
+            text: string;
+            /**
+             * Added At
+             * Format: date-time
+             */
+            added_at: string;
+        };
         /**
          * ContextQuestion
          * @description A question about the documents of a context.
@@ -936,6 +1069,11 @@ export interface components {
              * @example Welche Kündigungsfristen gelten?
              */
             question: string;
+            /**
+             * History
+             * @description The last questions and answers of the conversation, oldest first, if the question is a follow-up (REQ-ANS-6). The question is then first rewritten into a standalone question by the answer provider, which also gets these turns; that question is searched and answered and returned as `search_question`.
+             */
+            history?: components["schemas"]["TurnRequest"][];
         };
         /** ContextResponse */
         ContextResponse: {
@@ -962,8 +1100,13 @@ export interface components {
              */
             documents: components["schemas"]["ContextDocumentResponse"][];
             /**
+             * Passages
+             * @description Single passages selected without their whole document, of documents the caller may read now, in the order they were added (REQ-CTX-5)
+             */
+            passages: components["schemas"]["ContextPassageResponse"][];
+            /**
              * Unavailable Count
-             * @description Selected documents the caller may not read now (role revoked, document or repository deactivated); they are neither listed nor used (REQ-CTX-3)
+             * @description Selected documents and passages the caller may not read now (role revoked, document or repository deactivated); they are neither listed nor used (REQ-CTX-3)
              */
             unavailable_count: number;
         };
@@ -991,6 +1134,11 @@ export interface components {
              * @description Selected documents, including unavailable ones
              */
             document_count: number;
+            /**
+             * Passage Count
+             * @description Selected passages, including unavailable ones
+             */
+            passage_count: number;
         };
         /** ContextUpdate */
         ContextUpdate: {
@@ -1674,6 +1822,11 @@ export interface components {
              * @description The document's extracted values, in template order (REQ-SRCH-13)
              */
             fields: components["schemas"]["HitFieldResponse"][];
+            /**
+             * Passage Id
+             * @description The best-matching passage, which a context can select on its own (REQ-CTX-5); null if the best match is the document's extracted values
+             */
+            passage_id?: string | null;
         };
         /**
          * SearchRequest
@@ -1930,6 +2083,19 @@ export interface components {
              * @description Seconds until the token expires
              */
             expires_in: number;
+        };
+        /**
+         * TurnRequest
+         * @description An earlier question and the answer the client showed for it.
+         */
+        TurnRequest: {
+            /** Question */
+            question: string;
+            /**
+             * Answer
+             * @description The answer text; empty if no answer was available
+             */
+            answer: string;
         };
         /** UploaderResponse */
         UploaderResponse: {
@@ -3454,6 +3620,75 @@ export interface operations {
             };
         };
     };
+    answer_stream_api_v1_answers_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description Server-sent events `start`, `delta` (repeated), `done` or `error`; see the operation's description */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     list_contexts_api_v1_contexts_get: {
         parameters: {
             query?: {
@@ -3878,6 +4113,133 @@ export interface operations {
             };
         };
     };
+    add_context_passage_api_v1_contexts__context_id__passages__passage_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+                passage_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    remove_context_passage_api_v1_contexts__context_id__passages__passage_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+                passage_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     ask_context_api_v1_contexts__context_id__answers_post: {
         parameters: {
             query?: never;
@@ -3900,6 +4262,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnswerResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_context_stream_api_v1_contexts__context_id__answers_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextQuestion"];
+            };
+        };
+        responses: {
+            /** @description Server-sent events `start`, `delta` (repeated), `done` or `error`; see the operation's description */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
                 };
             };
             /** @description Unauthorized */

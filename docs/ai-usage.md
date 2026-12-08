@@ -856,7 +856,38 @@ Generated with Claude Code (Opus 5.5).
 - Is the local model good enough for our invoices, or do we need a key-value model (ADR-0019, considered options)?
 - Who maintains the global templates in the demo?
 
-## 21. Lessons learned [Team]
+## 21. Passages in contexts, streamed answers and follow-up questions (US-24, ADR-0020)
+
+Requested in the session after a review of the search, context and answer pipeline: add a single passage or the whole document of a search hit to the context, stream answers, and allow follow-up questions.
+Generated with Claude Code (Opus 5.5).
+
+- **Specification:** REQ-CTX-5, US-24, REQ-ANS-6, REQ-ANS-7 in `requirements.md`; ADR-0020; ADR-0017 rules 4, 7 and 8 amended and rule 9 added; `CONTEXT_PASSAGE` in the ERD.
+- **Passages:** search hits carry `passage_id` (their best text chunk); migration v0008 adds `context_passages` with `ON DELETE CASCADE` to `chunks`; `SearchFilter.chunk_ids` selects "document in `document_ids` OR chunk in `chunk_ids`" inside every sub-query; `PUT`/`DELETE /contexts/{id}/passages/{passage_id}`; a context lists its passages with page and text.
+- **Streaming:** `AnswerModel.stream` reads the chat completions stream; `QuestionAnswering.stream` yields `start`, `delta` and `done` events, with all checks before the first event so errors keep their status; `POST /answers/stream` and `POST /contexts/{id}/answers/stream` send them as server-sent events; Caddy does not compress these paths.
+- **Follow-ups:** up to 3 earlier turns in `history`; the selected provider rewrites the follow-up into a standalone question (separate prompt, 96 tokens), which is searched and answered and returned as `search_question`.
+- **Web client:** "Add document" and "Add passage" on every hit, passages in the context panel, and a conversation in the Ask panel with streamed answers, "Searched as", a follow-up switch and "New conversation".
+- **Checks:** ruff, mypy, import-linter, all unit tests and the contract tests on both adapters with PostgreSQL passed locally; the web client's typecheck, oxlint, vitest and build passed.
+  The Compose stack was rebuilt (migration v0008 applied) and all integration tests passed, among them new ones in `tests/integration/test_answer_streaming.py`: a streamed answer from the local model, a stream without evidence, a follow-up in a context of one passage, and a passage another user may not read.
+  Streaming through Caddy was timed: the pieces arrive uncompressed over the course of the answer.
+  The screens were tried in the browser against the stack as a reader: a passage and then the whole document added from a hit, an answer streamed in, and a German follow-up ("Und zu welchem Termin endet er dann?") rewritten to name the contract and answered from page 2; the context selector's count was fixed to include passages.
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Passage semantics | A selected passage narrows retrieval like a document | – |
+| Passage lifetime | A passage leaves the context when its document is processed again | Silent loss; the alternative is copying the text, which ADR-0017 rejected |
+| Which passage | Only the hit's best passage can be added | Other passages of a document cannot be picked from the search page |
+| Follow-up rewrite | One extra model call per follow-up, by the selected provider; an empty rewrite uses the question as written | Adds seconds on CPU; rewrite quality with the 4B model is not measured |
+| Conversation state | Held by the client only, lost on reload | Persisting conversations was not asked for and would store answers |
+
+After trying it, the user decided that a question about a context needs no similarity to its documents ("what did i buy?" about an invoice got no answer at 0.49 similarity): the selection is the evidence and the model answers from it with citations.
+ADR-0017 rule 10 and REQ-CTX-4 were changed: a context's filter is `chosen`, the vector sub-query has no minimum similarity for it, a low-weighted sub-query adds the selection's chunks in document order, and the relevance threshold is not applied; questions outside a context keep it.
+
+### 21.1 [Team assessment]
+
+- A context larger than the prompt budget is cut by rank; is that acceptable, or should large contexts be summarised first?
+- Is the rewrite good enough with Qwen3-4B, and how long does it add on the demo hardware (NFR-9)?
+
+## 22. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

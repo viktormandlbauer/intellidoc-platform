@@ -13,6 +13,7 @@ import {
   Text,
   TextInput,
   Title,
+  Tooltip,
   useMatches,
 } from '@mantine/core'
 import {
@@ -22,6 +23,7 @@ import {
   IconFilter,
   IconForms,
   IconPlus,
+  IconQuote,
   IconSearch,
 } from '@tabler/icons-react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -36,7 +38,7 @@ import { QueryBuilder } from '../components/QueryBuilder'
 import { SearchFiltersPanel } from '../components/SearchFiltersPanel'
 import { formatDate } from '../format'
 import { documentViewerPath } from '../paths'
-import { useToggleContextDocument } from '../search/contexts'
+import { useToggleContextDocument, useToggleContextPassage } from '../search/contexts'
 import { DEFAULT_FIELDS, activeFieldCount, toApiFields, type FieldState } from '../search/fields'
 import { describeFilter, newGroup, searchProblem, toApiFilter, type ApiFilter, type GroupBlock } from '../search/filter'
 import {
@@ -54,8 +56,9 @@ const CONTEXT_PARAM = 'context'
 const SEPARATOR = '1px solid var(--mantine-color-default-border)'
 
 /**
- * The search and answer pipeline: 1 find candidates with filters, 2 collect them in a saved
- * context, 3 ask questions about that context (US-17, US-18, ADR-0017).
+ * The search and answer pipeline: 1 find candidates with filters, 2 collect whole documents or
+ * single passages in a saved context, 3 have a conversation about that context, with answers
+ * shown as they are written (US-17, US-18, ADR-0017, ADR-0020).
  */
 export function FindPage() {
   const [params, setParams] = useSearchParams()
@@ -94,6 +97,7 @@ export function FindPage() {
               onFiltersChange={setFilters}
               contextId={contextId}
               selectedIds={new Set(context.data?.documents.map((d) => d.id))}
+              selectedPassageIds={new Set(context.data?.passages.map((p) => p.id))}
             />
           </Grid.Col>
           <Grid.Col span={{ base: 12, lg: 5 }} style={sideBySide ? { borderLeft: SEPARATOR } : undefined}>
@@ -107,6 +111,8 @@ export function FindPage() {
               />
               <Divider />
               <AskPanel
+                // A new target starts a new conversation.
+                key={contextId ?? 'filters'}
                 context={context.data}
                 repositoryIds={repositoryScope(filters)}
                 filters={toApiFilters(filters)}
@@ -124,6 +130,7 @@ interface SearchPanelProps {
   onFiltersChange: (filters: FilterState) => void
   contextId: string | null
   selectedIds: ReadonlySet<string>
+  selectedPassageIds: ReadonlySet<string>
 }
 
 interface SubmittedSearch {
@@ -131,7 +138,7 @@ interface SubmittedSearch {
   filter: ApiFilter | null
 }
 
-function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: SearchPanelProps) {
+function SearchPanel({ filters, onFiltersChange, contextId, selectedIds, selectedPassageIds }: SearchPanelProps) {
   const repositories = useRepositories()
   const [input, setInput] = useState('')
   const [builderOpen, setBuilderOpen] = useState(false)
@@ -148,6 +155,7 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
   const apiFields = useMemo(() => toApiFields(fields, template), [fields, template])
   const hasConditions = (apiFields.fields?.length ?? 0) > 0
   const toggle = useToggleContextDocument(contextId)
+  const togglePassage = useToggleContextPassage(contextId)
   const rangeError = dateRangeError(filters)
   const apiFilters = useMemo(() => toApiFilters(filters), [filters])
 
@@ -322,9 +330,14 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
               key={hit.document_id}
               hit={hit}
               selected={selectedIds.has(hit.document_id)}
+              passageSelected={hit.passage_id != null && selectedPassageIds.has(hit.passage_id)}
               canSelect={contextId !== null}
               busy={toggle.isPending && toggle.variables?.documentId === hit.document_id}
+              passageBusy={togglePassage.isPending && togglePassage.variables?.passageId === hit.passage_id}
               onToggle={(selected) => toggle.mutate({ documentId: hit.document_id, selected })}
+              onTogglePassage={(selected) =>
+                hit.passage_id != null && togglePassage.mutate({ passageId: hit.passage_id, selected })
+              }
             />
           ))}
           {totalPages > 1 && <Pagination total={totalPages} value={page} onChange={setPage} />}
@@ -336,15 +349,35 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: Searc
 
 interface SearchHitCardProps {
   hit: SearchHit
+  /** The whole document is in the context. */
   selected: boolean
+  /** The hit's passage is in the context on its own. */
+  passageSelected: boolean
   canSelect: boolean
   busy: boolean
+  passageBusy: boolean
   onToggle: (selected: boolean) => void
+  onTogglePassage: (selected: boolean) => void
 }
 
-function SearchHitCard({ hit, selected, canSelect, busy, onToggle }: SearchHitCardProps) {
+function SearchHitCard({
+  hit,
+  selected,
+  passageSelected,
+  canSelect,
+  busy,
+  passageBusy,
+  onToggle,
+  onTogglePassage,
+}: SearchHitCardProps) {
+  // A passage of a document that is in the context whole adds nothing, so it is not offered then.
+  const canSelectPassage = canSelect && hit.passage_id != null && (!selected || passageSelected)
   return (
-    <Card withBorder padding="sm" bg={selected ? 'var(--mantine-primary-color-light)' : undefined}>
+    <Card
+      withBorder
+      padding="sm"
+      bg={selected || passageSelected ? 'var(--mantine-primary-color-light)' : undefined}
+    >
       <Group justify="space-between" wrap="nowrap" align="flex-start">
         <Stack gap={4} style={{ minWidth: 0 }}>
           <Anchor component={Link} to={documentViewerPath(hit.document_id, hit.page)} fw={600}>
@@ -358,15 +391,32 @@ function SearchHitCard({ hit, selected, canSelect, busy, onToggle }: SearchHitCa
           </Text>
         </Stack>
         {canSelect && (
-          <Button
-            size="xs"
-            variant={selected ? 'filled' : 'light'}
-            leftSection={selected ? <IconCheck size={14} /> : <IconPlus size={14} />}
-            loading={busy}
-            onClick={() => onToggle(!selected)}
-          >
-            {selected ? 'In context' : 'Add to context'}
-          </Button>
+          <Stack gap={4} style={{ flexShrink: 0 }}>
+            <Tooltip label="Ask about every page of this document">
+              <Button
+                size="xs"
+                variant={selected ? 'filled' : 'light'}
+                leftSection={selected ? <IconCheck size={14} /> : <IconPlus size={14} />}
+                loading={busy}
+                onClick={() => onToggle(!selected)}
+              >
+                {selected ? 'Document in context' : 'Add document'}
+              </Button>
+            </Tooltip>
+            {canSelectPassage && (
+              <Tooltip label={`Ask about only the passage below (page ${hit.page})`}>
+                <Button
+                  size="xs"
+                  variant={passageSelected ? 'filled' : 'default'}
+                  leftSection={passageSelected ? <IconCheck size={14} /> : <IconQuote size={14} />}
+                  loading={passageBusy}
+                  onClick={() => onTogglePassage(!passageSelected)}
+                >
+                  {passageSelected ? 'Passage in context' : 'Add passage'}
+                </Button>
+              </Tooltip>
+            )}
+          </Stack>
         )}
       </Group>
       {hit.fields.length > 0 && (

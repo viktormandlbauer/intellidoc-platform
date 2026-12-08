@@ -1,7 +1,7 @@
 """Request and response bodies. Never include password hashes or token versions."""
 
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -12,6 +12,7 @@ from intellidoc_platform.application.contexts import (
     ContextSummary,
     ContextView,
     SelectedDocumentView,
+    SelectedPassageView,
 )
 from intellidoc_platform.application.documents import DocumentView
 from intellidoc_platform.application.extraction import DocumentFieldsView
@@ -25,7 +26,13 @@ from intellidoc_platform.application.search import (
     SearchResult,
 )
 from intellidoc_platform.application.templates import RepositoryTemplates
-from intellidoc_platform.domain.answers import QUESTION_MAX_LENGTH, Source
+from intellidoc_platform.domain.answers import (
+    HISTORY_ANSWER_MAX_LENGTH,
+    HISTORY_MAX_TURNS,
+    QUESTION_MAX_LENGTH,
+    Source,
+    Turn,
+)
 from intellidoc_platform.domain.contexts import CONTEXT_MAX_DOCUMENTS, CONTEXT_NAME_MAX_LENGTH
 from intellidoc_platform.domain.documents import ProcessingStatus, TextSearchConfig
 from intellidoc_platform.domain.extraction import (
@@ -767,6 +774,13 @@ class SearchHitResponse(BaseModel):
     fields: list["HitFieldResponse"] = Field(
         description="The document's extracted values, in template order (REQ-SRCH-13)"
     )
+    passage_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The best-matching passage, which a context can select on its own (REQ-CTX-5); "
+            "null if the best match is the document's extracted values"
+        ),
+    )
 
     @classmethod
     def from_hit(cls, hit: SearchHit) -> "SearchHitResponse":
@@ -782,6 +796,7 @@ class SearchHitResponse(BaseModel):
             uploaded_at=hit.uploaded_at,
             template_name=hit.template_name,
             fields=[HitFieldResponse.from_field(f) for f in hit.fields],
+            passage_id=hit.passage_id,
         )
 
 
@@ -879,6 +894,33 @@ class SearchResponse(BaseModel):
         )
 
 
+class TurnRequest(BaseModel):
+    """An earlier question and the answer the client showed for it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=QUESTION_MAX_LENGTH)
+    answer: str = Field(
+        max_length=HISTORY_ANSWER_MAX_LENGTH,
+        description="The answer text; empty if no answer was available",
+    )
+
+    def to_turn(self) -> Turn:
+        return Turn(question=self.question, answer=self.answer)
+
+
+_HISTORY: Any = Field(
+    default_factory=list,
+    max_length=HISTORY_MAX_TURNS,
+    description=(
+        "The last questions and answers of the conversation, oldest first, if the question is "
+        "a follow-up (REQ-ANS-6). The question is then first rewritten into a standalone "
+        "question by the answer provider, which also gets these turns; that question is "
+        "searched and answered and returned as `search_question`."
+    ),
+)
+
+
 class AnswerRequest(BaseModel):
     """A question about the documents of all repositories the Principal may search, or of the
     listed ones."""
@@ -906,6 +948,10 @@ class AnswerRequest(BaseModel):
             "relevance rule stricter"
         ),
     )
+    history: list[TurnRequest] = _HISTORY
+
+    def turns(self) -> list[Turn]:
+        return [turn.to_turn() for turn in self.history]
 
 
 class AnswerSourceResponse(BaseModel):
@@ -957,6 +1003,13 @@ class AnswerResponse(BaseModel):
             "question's exact terms were considered (ADR-0010)"
         )
     )
+    search_question: str | None = Field(
+        default=None,
+        description=(
+            "The standalone question a follow-up question was rewritten to and answered as; "
+            "null without `history`"
+        ),
+    )
 
     @classmethod
     def from_result(cls, result: AnswerResult) -> "AnswerResponse":
@@ -966,6 +1019,7 @@ class AnswerResponse(BaseModel):
             message=None if result.answered else NO_ANSWER_MESSAGE,
             sources=[AnswerSourceResponse.from_source(source) for source in result.sources],
             semantic=result.semantic,
+            search_question=result.search_question,
         )
 
 
@@ -1021,6 +1075,30 @@ class ContextDocumentResponse(BaseModel):
         )
 
 
+class ContextPassageResponse(BaseModel):
+    id: UUID = Field(description="The passage (chunk) ID")
+    document_id: UUID
+    document_name: str
+    repository_id: UUID
+    repository_name: str
+    page: int = Field(description="Page of the passage (1-based)")
+    text: str = Field(description="The whole passage, headings included")
+    added_at: datetime
+
+    @classmethod
+    def from_view(cls, view: SelectedPassageView) -> "ContextPassageResponse":
+        return cls(
+            id=view.chunk_id,
+            document_id=view.document.id,
+            document_name=view.document.name,
+            repository_id=view.document.repository_id,
+            repository_name=view.repository_name,
+            page=view.page,
+            text=view.text,
+            added_at=view.added_at,
+        )
+
+
 class ContextResponse(BaseModel):
     id: UUID
     name: str
@@ -1029,10 +1107,16 @@ class ContextResponse(BaseModel):
     documents: list[ContextDocumentResponse] = Field(
         description="Selected documents the caller may read now, in the order they were added"
     )
+    passages: list[ContextPassageResponse] = Field(
+        description=(
+            "Single passages selected without their whole document, of documents the caller "
+            "may read now, in the order they were added (REQ-CTX-5)"
+        )
+    )
     unavailable_count: int = Field(
         description=(
-            "Selected documents the caller may not read now (role revoked, document or "
-            "repository deactivated); they are neither listed nor used (REQ-CTX-3)"
+            "Selected documents and passages the caller may not read now (role revoked, "
+            "document or repository deactivated); they are neither listed nor used (REQ-CTX-3)"
         )
     )
 
@@ -1045,6 +1129,7 @@ class ContextResponse(BaseModel):
             created_at=context.created_at,
             updated_at=context.updated_at,
             documents=[ContextDocumentResponse.from_view(d) for d in view.documents],
+            passages=[ContextPassageResponse.from_view(p) for p in view.passages],
             unavailable_count=view.unavailable,
         )
 
@@ -1055,6 +1140,7 @@ class ContextSummaryResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     document_count: int = Field(description="Selected documents, including unavailable ones")
+    passage_count: int = Field(description="Selected passages, including unavailable ones")
 
     @classmethod
     def from_summary(cls, summary: ContextSummary) -> "ContextSummaryResponse":
@@ -1065,6 +1151,7 @@ class ContextSummaryResponse(BaseModel):
             created_at=context.created_at,
             updated_at=context.updated_at,
             document_count=summary.document_count,
+            passage_count=summary.passage_count,
         )
 
 
@@ -1095,6 +1182,10 @@ class ContextQuestion(BaseModel):
         description="The question in natural language (REQ-CTX-4)",
         examples=["Welche Kündigungsfristen gelten?"],
     )
+    history: list[TurnRequest] = _HISTORY
+
+    def turns(self) -> list[Turn]:
+        return [turn.to_turn() for turn in self.history]
 
 
 class MapRequest(BaseModel):

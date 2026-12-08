@@ -225,6 +225,23 @@ context_documents = Table(
     Column("added_at", DateTime(timezone=True), nullable=False),
 )
 
+# Single passages of a context (REQ-CTX-5). A passage goes away with its chunk when the document's
+# chunks are replaced, so the chunk can be deleted without touching contexts (ADR-0017, rule 9).
+context_passages = Table(
+    "context_passages",
+    metadata,
+    Column("context_id", UUID(as_uuid=True), ForeignKey("contexts.id"), primary_key=True),
+    Column(
+        "chunk_id",
+        UUID(as_uuid=True),
+        ForeignKey("chunks.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("added_at", DateTime(timezone=True), nullable=False),
+)
+# Deleting chunks looks up the passages that select them.
+Index("ix_context_passages_chunk_id", context_passages.c.chunk_id)
+
 ANSWER_PROVIDERS = ("local", "external")
 
 # System-wide settings (diagrams/erd.md, ADR-0010). The migration creates answer_provider = local.

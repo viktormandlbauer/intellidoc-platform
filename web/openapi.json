@@ -1907,7 +1907,7 @@
           "answers"
         ],
         "summary": "Ask a question (Reader)",
-        "description": "A generated answer with a source (document, repository, page) for every passage it is\nbased on (REQ-ANS-1, REQ-ANS-2).\n\nThe passages come from the same permission-filtered search as `/search`: only active, indexed\ndocuments in active repositories in which the Principal currently holds a role (Global Admin:\nall active repositories), read on every request (REQ-ANS-3). A passage is used only if it\ncontains the question's exact terms or is semantically close enough to it. Without such a\npassage, or without any repository to search, the response says that no answer is available\n(`answered` false) and no answer is generated (REQ-ANS-4). A listed repository without a role\nreturns 404. `filters` narrows the passages as in `/search`.\n\n503 if the answer provider cannot be determined, the answer model is unavailable or does not\nanswer in time, or too many answers are being generated at once. Generating an answer can\ntake up to a minute with the local model on CPU.",
+        "description": "A generated answer with a source (document, repository, page) for every passage it is\nbased on (REQ-ANS-1, REQ-ANS-2).\n\nThe passages come from the same permission-filtered search as `/search`: only active, indexed\ndocuments in active repositories in which the Principal currently holds a role (Global Admin:\nall active repositories), read on every request (REQ-ANS-3). A passage is used only if it\ncontains the question's exact terms or is semantically close enough to it. Without such a\npassage, or without any repository to search, the response says that no answer is available\n(`answered` false) and no answer is generated (REQ-ANS-4). A listed repository without a role\nreturns 404. `filters` narrows the passages as in `/search`.\n\nWith `history`, the question is a follow-up: it is first rewritten into a standalone\nquestion from the conversation, and that question is searched and answered (REQ-ANS-6).\n\n503 if the answer provider cannot be determined, the answer model is unavailable or does not\nanswer in time, or too many answers are being generated at once. Generating an answer can\ntake up to a minute with the local model on CPU; `/answers/stream` shows it as it is written.",
         "operationId": "answer_api_v1_answers_post",
         "requestBody": {
           "content": {
@@ -1926,6 +1926,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnswerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/answers/stream": {
+      "post": {
+        "tags": [
+          "answers"
+        ],
+        "summary": "Ask a question, streaming the answer (Reader)",
+        "description": "The answer of `/answers` as server-sent events, so it can be shown while it is written\n(ADR-0020):\n\n* `start`: `{\"sources\": [...], \"semantic\": ..., \"search_question\": ...}`, the passages sent\n  to the model, none cited yet;\n* `delta`: `{\"text\": \"...\"}`, the next piece of the answer, repeated;\n* `done`: the final `AnswerResponse` of `/answers`, whose `answer` replaces the pieces (markers\n  to unknown passages removed, cited sources marked);\n* `error`: an `ErrorResponse` if the model fails after `start`; the stream ends there.\n\nWithout a relevant passage the stream holds only `done` with `answered` false. Errors before\ngeneration starts return their status as for `/answers`.",
+        "operationId": "answer_stream_api_v1_answers_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Server-sent events `start`, `delta` (repeated), `done` or `error`; see the operation's description",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -2580,13 +2667,199 @@
         }
       }
     },
+    "/api/v1/contexts/{context_id}/passages/{passage_id}": {
+      "put": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Add a single passage to a context",
+        "description": "Selects one passage (a search hit's `passage_id`) of a document the caller may read,\nwithout the rest of the document; selecting it again changes nothing (REQ-CTX-5). Questions\nabout the context then also search this passage. 404 if the passage does not exist or the\ncaller cannot read its document, 409 if the context holds 100 passages already. A passage\ngoes away when its document is processed again.",
+        "operationId": "add_context_passage_api_v1_contexts__context_id__passages__passage_id__put",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          },
+          {
+            "name": "passage_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Passage Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Remove a single passage from a context",
+        "description": "Removes the passage from the selection; removing one that is not selected changes\nnothing. Returns the context.",
+        "operationId": "remove_context_passage_api_v1_contexts__context_id__passages__passage_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          },
+          {
+            "name": "passage_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Passage Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/contexts/{context_id}/answers": {
       "post": {
         "tags": [
           "contexts"
         ],
         "summary": "Ask a question about a context",
-        "description": "A generated answer from the context's documents only, with a source for every passage\n(REQ-CTX-4). Retrieval, relevance rule and limits are those of `/answers`: only passages of\nselected documents the caller may currently search are used, and without a relevant one no\nanswer is available (`answered` false). 503 as for `/answers`.",
+        "description": "A generated answer from the context's documents and passages only, with a source for\nevery passage (REQ-CTX-4, REQ-CTX-5). Retrieval, relevance rule, limits and follow-up\nquestions (`history`) are those of `/answers`: only selected passages and passages of\nselected documents the caller may currently search are used, and without a relevant one no\nanswer is available (`answered` false). 503 as for `/answers`.",
         "operationId": "ask_context_api_v1_contexts__context_id__answers_post",
         "security": [
           {
@@ -2622,6 +2895,105 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnswerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}/answers/stream": {
+      "post": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Ask a question about a context, streaming the answer",
+        "description": "The answer of `/contexts/{context_id}/answers` as the server-sent events of\n`/answers/stream` (ADR-0020).",
+        "operationId": "ask_context_stream_api_v1_contexts__context_id__answers_stream_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Server-sent events `start`, `delta` (repeated), `done` or `error`; see the operation's description",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -4223,6 +4595,15 @@
               }
             ],
             "description": "Narrow the passages like a search (US-17); a minimum similarity can only make the relevance rule stricter"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/TurnRequest"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "History",
+            "description": "The last questions and answers of the conversation, oldest first, if the question is a follow-up (REQ-ANS-6). The question is then first rewritten into a standalone question by the answer provider, which also gets these turns; that question is searched and answered and returned as `search_question`."
           }
         },
         "additionalProperties": false,
@@ -4276,6 +4657,18 @@
             "type": "boolean",
             "title": "Semantic",
             "description": "false if the question could not be embedded: only passages containing the question's exact terms were considered (ADR-0010)"
+          },
+          "search_question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search Question",
+            "description": "The standalone question a follow-up question was rewritten to and answered as; null without `history`"
           }
         },
         "type": "object",
@@ -4468,6 +4861,61 @@
         ],
         "title": "ContextListResponse"
       },
+      "ContextPassageResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The passage (chunk) ID"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "document_name": {
+            "type": "string",
+            "title": "Document Name"
+          },
+          "repository_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Repository Id"
+          },
+          "repository_name": {
+            "type": "string",
+            "title": "Repository Name"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page",
+            "description": "Page of the passage (1-based)"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "The whole passage, headings included"
+          },
+          "added_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Added At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "document_id",
+          "document_name",
+          "repository_id",
+          "repository_name",
+          "page",
+          "text",
+          "added_at"
+        ],
+        "title": "ContextPassageResponse"
+      },
       "ContextQuestion": {
         "properties": {
           "question": {
@@ -4479,6 +4927,15 @@
             "examples": [
               "Welche Kündigungsfristen gelten?"
             ]
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/TurnRequest"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "History",
+            "description": "The last questions and answers of the conversation, oldest first, if the question is a follow-up (REQ-ANS-6). The question is then first rewritten into a standalone question by the answer provider, which also gets these turns; that question is searched and answered and returned as `search_question`."
           }
         },
         "additionalProperties": false,
@@ -4518,10 +4975,18 @@
             "title": "Documents",
             "description": "Selected documents the caller may read now, in the order they were added"
           },
+          "passages": {
+            "items": {
+              "$ref": "#/components/schemas/ContextPassageResponse"
+            },
+            "type": "array",
+            "title": "Passages",
+            "description": "Single passages selected without their whole document, of documents the caller may read now, in the order they were added (REQ-CTX-5)"
+          },
           "unavailable_count": {
             "type": "integer",
             "title": "Unavailable Count",
-            "description": "Selected documents the caller may not read now (role revoked, document or repository deactivated); they are neither listed nor used (REQ-CTX-3)"
+            "description": "Selected documents and passages the caller may not read now (role revoked, document or repository deactivated); they are neither listed nor used (REQ-CTX-3)"
           }
         },
         "type": "object",
@@ -4531,6 +4996,7 @@
           "created_at",
           "updated_at",
           "documents",
+          "passages",
           "unavailable_count"
         ],
         "title": "ContextResponse"
@@ -4560,6 +5026,11 @@
             "type": "integer",
             "title": "Document Count",
             "description": "Selected documents, including unavailable ones"
+          },
+          "passage_count": {
+            "type": "integer",
+            "title": "Passage Count",
+            "description": "Selected passages, including unavailable ones"
           }
         },
         "type": "object",
@@ -4568,7 +5039,8 @@
           "name",
           "created_at",
           "updated_at",
-          "document_count"
+          "document_count",
+          "passage_count"
         ],
         "title": "ContextSummaryResponse"
       },
@@ -5999,6 +6471,19 @@
             "type": "array",
             "title": "Fields",
             "description": "The document's extracted values, in template order (REQ-SRCH-13)"
+          },
+          "passage_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passage Id",
+            "description": "The best-matching passage, which a context can select on its own (REQ-CTX-5); null if the best match is the document's extracted values"
           }
         },
         "type": "object",
@@ -6565,6 +7050,30 @@
           "expires_in"
         ],
         "title": "TokenResponse"
+      },
+      "TurnRequest": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "answer": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Answer",
+            "description": "The answer text; empty if no answer was available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question",
+          "answer"
+        ],
+        "title": "TurnRequest",
+        "description": "An earlier question and the answer the client showed for it."
       },
       "UploaderResponse": {
         "properties": {

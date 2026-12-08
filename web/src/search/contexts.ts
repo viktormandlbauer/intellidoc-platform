@@ -60,6 +60,23 @@ export function useDeleteContext(onDeleted: () => void) {
   })
 }
 
+/** Adds a single passage to the context or removes it (REQ-CTX-5). */
+export function useToggleContextPassage(contextId: string | null) {
+  const store = useStoreContext()
+  return useMutation({
+    mutationFn: async ({ passageId, selected }: { passageId: string; selected: boolean }) => {
+      const params = { path: { context_id: contextId!, passage_id: passageId } }
+      return unwrap(
+        selected
+          ? await api.PUT('/api/v1/contexts/{context_id}/passages/{passage_id}', { params })
+          : await api.DELETE('/api/v1/contexts/{context_id}/passages/{passage_id}', { params }),
+      )
+    },
+    onSuccess: store,
+    onError: showError,
+  })
+}
+
 /** Adds a document to the context or removes it (REQ-CTX-2). */
 export function useToggleContextDocument(contextId: string | null) {
   const store = useStoreContext()

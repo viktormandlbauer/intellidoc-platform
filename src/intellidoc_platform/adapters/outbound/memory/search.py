@@ -135,6 +135,7 @@ class InMemorySearchIndex:
                 uploaded_at=f.document.uploaded_at,
                 template_name=_template_name(f.document.id, extractions, templates),
                 fields=_hit_fields(f.document.id, extractions, templates, stored_values),
+                passage_id=f.chunk.id if f.chunk.kind is ChunkKind.TEXT else None,
             )
             for f in ordered[offset : offset + limit]
         ]
@@ -250,6 +251,11 @@ class InMemorySearchIndex:
 
         add(filter_ranked, ranking.filter_weight)
 
+        if filters.chosen:
+            chosen = [c for c, _, _ in candidates if c.kind is ChunkKind.TEXT]
+            chosen.sort(key=lambda c: (str(c.document_id), c.seq))
+            add(chosen, ranking.selection_weight)
+
         if query.browse:
             first: dict[UUID, tuple[Chunk, Document]] = {}
             for chunk, document, _ in candidates:
@@ -318,7 +324,8 @@ class InMemorySearchIndex:
             ):
                 continue
             for chunk in document_chunks:
-                yield chunk, document, repository
+                if filters.selects(document.id, chunk.id):
+                    yield chunk, document, repository
 
     def _similarity(self, chunk: Chunk, vector: Embedding) -> float | None:
         if chunk.embedding is None or chunk.embedding_model != self._embedding_model:
@@ -327,8 +334,7 @@ class InMemorySearchIndex:
 
 
 def _satisfies(document: Document, filters: SearchFilter) -> bool:
-    if filters.document_ids is not None and document.id not in filters.document_ids:
-        return False
+    """The document conditions; the document and chunk selection is ``filters.selects``."""
     if filters.uploader_ids is not None and document.uploader_id not in filters.uploader_ids:
         return False
     if (

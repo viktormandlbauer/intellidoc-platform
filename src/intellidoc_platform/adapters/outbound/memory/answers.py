@@ -1,7 +1,7 @@
 """In-memory adapters of the answer path for unit and contract tests (ADR-0010)."""
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from intellidoc_platform.application.ports import AnswerModelFailed
 from intellidoc_platform.domain.answers import ANSWER_PROVIDER_SETTING, AnswerProvider, Prompt
@@ -53,6 +53,7 @@ class RecordingAnswerModel:
         self.hold.set()
         self.waiting = threading.Semaphore(0)
         """Released once for every call that starts waiting on ``hold``."""
+        self.fail_after_pieces: int | None = None
         self._lock = threading.Lock()
 
     def generate(self, prompt: Prompt, *, max_tokens: int, timeout: float) -> str:
@@ -70,3 +71,12 @@ class RecordingAnswerModel:
         if not text:
             raise AnswerModelFailed("The answer model sent no answer text.")
         return text
+
+    def stream(self, prompt: Prompt, *, max_tokens: int, timeout: float) -> Iterator[str]:
+        """The reply of ``generate``, one word per piece; after ``fail_after_pieces`` pieces
+        it fails like a model that stops in the middle of an answer."""
+        words = self.generate(prompt, max_tokens=max_tokens, timeout=timeout).split(" ")
+        for i, word in enumerate(words):
+            if self.fail_after_pieces is not None and i >= self.fail_after_pieces:
+                raise AnswerModelFailed("The answer model cannot be reached (ReadError).")
+            yield word if i == 0 else " " + word

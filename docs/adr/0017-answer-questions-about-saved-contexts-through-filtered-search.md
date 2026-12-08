@@ -42,22 +42,38 @@ Rules:
    A search runs any non-empty combination of the keyword, exact-term and semantic sub-queries of [ADR-0009](0009-use-postgresql-with-pgvector-as-search-index.md); without the semantic sub-query the query is not embedded.
    A requested minimum similarity takes effect only if it is higher than the configured one, so search and the relevance rule of answers (REQ-ANS-4) can only become stricter.
 3. **Facets** count the documents of the filtered, collapsed result list per repository and per uploader in the same statement as the hits, so they obey the same filters and scope.
-4. **A context stores document IDs only**, with owner, name and timestamps; no chunks, no roles and no copy of document metadata.
-   It holds at most 100 documents.
+4. **A context stores document IDs and chunk IDs only**, with owner, name and timestamps; no chunk text, no roles and no copy of document metadata.
+   It holds at most 100 documents and 100 single passages (rule 9).
    It is private to its owner: for anybody else, Global Admins included, it does not exist (404), and the owner deletes it physically, since it holds no document data.
 5. **Adding a document** requires the Reader role in the document's active repository and an active document (`require_document_role`); otherwise 404.
    Removing is always allowed.
 6. **Reading a context** lists the selected documents that are active, in an active repository and readable by the owner now, and counts the others as not available, without naming them.
    The stored selection is never changed by access changes.
 7. **A question about a context** is answered by the same use case as `/answers`: the scope is computed from the owner's current roles as in ADR-0005, and the context's document IDs become the `SearchFilter`'s document IDs.
-   Relevance rule, prompt, provider selection and limits of ADR-0010 apply unchanged.
-   If no selected document is currently available, no answer is available, without retrieval.
-8. Questions are independent: there is no conversation history, and answers are not stored.
+   Prompt, provider selection and limits of ADR-0010 apply unchanged; the relevance rule does not (rule 10).
+   If no selected document or passage is currently available, no answer is available, without retrieval.
+8. Answers are not stored.
+   A follow-up question carries earlier turns from the client and is rewritten before retrieval ([ADR-0020](0020-stream-answers-and-rewrite-follow-up-questions.md)); the context's filter applies to the rewritten question unchanged.
+9. **Single passages.**
+   Besides whole documents, a context can select single text chunks: the best passage of a search hit, which the hit carries as `passage_id` (REQ-CTX-5).
+   The `SearchFilter` gets the chunk IDs next to the document IDs, and a chunk passes if its document is selected **or** it is selected itself; every other condition, the scope included, still applies to it.
+   Adding a passage requires a text chunk (never the `fields` chunk of ADR-0019) of a document the owner may read, as in rule 5; otherwise 404.
+   Availability is decided by the passage's document, as in rule 6.
+   A selected passage references its chunk with `ON DELETE CASCADE`: when the document is processed again and its chunks are replaced, the passage leaves the context, because its text may no longer exist.
+10. **The selection is the evidence.**
+   The user chose the documents and passages of a context, so a question about it needs no similarity to them: its `SearchFilter` is marked `chosen`.
+   Retrieval then ranks the selection's text chunks by the usual sub-queries without the minimum similarity of the vector sub-query, plus a low-weighted sub-query of the selection's chunks in document order, so every chosen passage is a candidate even without any match (also when the embedding service is down).
+   The answer uses the retrieved passages without the relevance threshold of REQ-ANS-4, best-ranked first, as far as the prompt budget allows; the model says when they do not answer the question (system prompt of ADR-0010).
+   Questions outside a context keep the relevance rule.
 
 ### Consequences
 
 * Good, because the permission filter, the relevance rule and the prompt builder stay in one place each, and every new feature goes through them.
 * Good, because revoking a role or deactivating a document affects contexts without touching them.
+* Good, because a single passage narrows a question to exactly the text the user picked, without a second retrieval path; the model, not a similarity threshold, decides whether the chosen text answers the question (rule 10).
+* Bad, because a selected passage silently leaves the context when its document is processed again; selecting the whole document is the stable choice.
+* Bad, because a question about a context always calls the model, also when nothing in the context answers it; the model's "the documents do not answer the question" replaces the "no answer available" response there.
+* Bad, because a context larger than the prompt budget is cut: the passages ranked lowest for the question are left out.
 * Good, because the filter predicates are plain SQL on joined `documents` columns; no reindexing and no index change is needed.
 * Bad, because a context can silently shrink when access is lost; the response counts the documents that are not available, so the owner notices.
 * Bad, because the vector sub-query filters many documents away after the approximate nearest-neighbour step for very narrow filters; pgvector's iterative HNSW scans (ADR-0005, ADR-0009) cover this, and the contract test checks that a narrow document filter still finds its vector match.

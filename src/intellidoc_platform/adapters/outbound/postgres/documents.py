@@ -35,6 +35,7 @@ from intellidoc_platform.adapters.outbound.postgres.tables import (
     REPOSITORY_NAME_UNIQUE_INDEX,
     chunks,
     context_documents,
+    context_passages,
     contexts,
     document_extractions,
     documents,
@@ -44,7 +45,7 @@ from intellidoc_platform.adapters.outbound.postgres.tables import (
     users,
 )
 from intellidoc_platform.application.ports import StatementTimedOut, TransactionOutcome
-from intellidoc_platform.domain.contexts import Context, SelectedDocument
+from intellidoc_platform.domain.contexts import Context, SelectedDocument, SelectedPassage
 from intellidoc_platform.domain.documents import (
     Chunk,
     ChunkKind,
@@ -381,6 +382,9 @@ class PostgresContextRepository:
         self._connection.execute(
             delete(context_documents).where(context_documents.c.context_id == context_id)
         )
+        self._connection.execute(
+            delete(context_passages).where(context_passages.c.context_id == context_id)
+        )
         self._connection.execute(delete(contexts).where(contexts.c.id == context_id))
 
     def list_for_owner(self, owner_id: UUID, *, offset: int, limit: int) -> list[Context]:
@@ -456,6 +460,90 @@ class PostgresContextRepository:
             delete(context_documents).where(
                 context_documents.c.context_id == context_id,
                 context_documents.c.document_id == document_id,
+            )
+        )
+
+    def count_passages(self, context_ids: Collection[UUID]) -> dict[UUID, int]:
+        counts = dict.fromkeys(context_ids, 0)
+        if not counts:
+            return counts
+        query = (
+            select(context_passages.c.context_id, func.count())
+            .where(context_passages.c.context_id.in_(list(counts)))
+            .group_by(context_passages.c.context_id)
+        )
+        for context_id, count in self._connection.execute(query):
+            counts[context_id] = count
+        return counts
+
+    def list_passages(self, context_id: UUID) -> list[SelectedPassage]:
+        # Without the embedding: a selected passage is shown and filtered by, never compared.
+        selected_rows = self._connection.execute(
+            select(
+                *(c for c in _CHUNK_COLUMNS if c.name not in ("embedding", "embedding_model")),
+                context_passages.c.added_at,
+            )
+            .select_from(context_passages.join(chunks, chunks.c.id == context_passages.c.chunk_id))
+            .where(context_passages.c.context_id == context_id)
+            .order_by(context_passages.c.added_at, context_passages.c.chunk_id)
+        ).all()
+        if not selected_rows:
+            return []
+        owners = {
+            row.id: row
+            for row in self._connection.execute(
+                select(
+                    *_DOCUMENT_COLUMNS,
+                    repositories.c.name.label("repository_name"),
+                    repositories.c.active.label("repository_active"),
+                )
+                .select_from(
+                    documents.join(repositories, repositories.c.id == documents.c.repository_id)
+                )
+                .where(documents.c.id.in_({row.document_id for row in selected_rows}))
+            )
+        }
+        selected = []
+        for row in selected_rows:
+            added_at = _utc(row.added_at)
+            assert added_at is not None  # noqa: S101  # NOT NULL column
+            owner = owners[row.document_id]
+            selected.append(
+                SelectedPassage(
+                    chunk=Chunk(
+                        id=row.id,
+                        document_id=row.document_id,
+                        seq=row.seq,
+                        page=row.page,
+                        text=row.text,
+                        headings=tuple(row.headings),
+                        text_search_config=TextSearchConfig(row.text_search_config),
+                        kind=ChunkKind(row.kind),
+                    ),
+                    document=_to_document(owner),
+                    repository=Repository(
+                        id=owner.repository_id,
+                        name=RepositoryName(owner.repository_name),
+                        active=owner.repository_active,
+                    ),
+                    added_at=added_at,
+                )
+            )
+        return selected
+
+    def add_passage(self, context_id: UUID, chunk_id: UUID, added_at: datetime) -> None:
+        statement = (
+            pg_insert(context_passages)
+            .values(context_id=context_id, chunk_id=chunk_id, added_at=added_at)
+            .on_conflict_do_nothing(index_elements=["context_id", "chunk_id"])
+        )
+        self._connection.execute(statement)
+
+    def remove_passage(self, context_id: UUID, chunk_id: UUID) -> None:
+        self._connection.execute(
+            delete(context_passages).where(
+                context_passages.c.context_id == context_id,
+                context_passages.c.chunk_id == chunk_id,
             )
         )
 
@@ -633,38 +721,48 @@ class PostgresChunkRepository:
 
     def list_for_document(self, document_id: UUID) -> list[Chunk]:
         query = (
-            select(
-                chunks.c.id,
-                chunks.c.document_id,
-                chunks.c.seq,
-                chunks.c.page,
-                chunks.c.text,
-                chunks.c.headings,
-                chunks.c.text_search_config,
-                chunks.c.embedding,
-                chunks.c.embedding_model,
-                chunks.c.kind,
-            )
+            select(*_CHUNK_COLUMNS)
             .where(chunks.c.document_id == document_id)
             .order_by(chunks.c.seq)
         )
-        return [
-            Chunk(
-                id=row.id,
-                document_id=row.document_id,
-                seq=row.seq,
-                page=row.page,
-                text=row.text,
-                headings=tuple(row.headings),
-                text_search_config=TextSearchConfig(row.text_search_config),
-                # pgvector sends single-precision values as decimal text; rounding them back
-                # to single precision gives exactly the stored values.
-                embedding=None if row.embedding is None else tuple(array("f", row.embedding)),
-                embedding_model=row.embedding_model,
-                kind=ChunkKind(row.kind),
-            )
-            for row in self._connection.execute(query)
-        ]
+        return [_to_chunk(row) for row in self._connection.execute(query)]
+
+    def get(self, chunk_id: UUID) -> Chunk | None:
+        row = self._connection.execute(
+            select(*_CHUNK_COLUMNS).where(chunks.c.id == chunk_id)
+        ).one_or_none()
+        return None if row is None else _to_chunk(row)
+
+
+_CHUNK_COLUMNS = (
+    chunks.c.id,
+    chunks.c.document_id,
+    chunks.c.seq,
+    chunks.c.page,
+    chunks.c.text,
+    chunks.c.headings,
+    chunks.c.text_search_config,
+    chunks.c.embedding,
+    chunks.c.embedding_model,
+    chunks.c.kind,
+)
+
+
+def _to_chunk(row: Row[*tuple[object, ...]]) -> Chunk:
+    return Chunk(
+        id=row.id,
+        document_id=row.document_id,
+        seq=row.seq,
+        page=row.page,
+        text=row.text,
+        headings=tuple(row.headings),
+        text_search_config=TextSearchConfig(row.text_search_config),
+        # pgvector sends single-precision values as decimal text; rounding them back to single
+        # precision gives exactly the stored values.
+        embedding=None if row.embedding is None else tuple(array("f", row.embedding)),
+        embedding_model=row.embedding_model,
+        kind=ChunkKind(row.kind),
+    )
 
 
 _OUTCOMES = {

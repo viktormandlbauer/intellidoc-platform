@@ -1,9 +1,12 @@
 """US-18 saved contexts and questions about them through the HTTP API (in-memory adapters).
 
-A context is private to its owner, never grants access, and answers only from its documents the
-owner may search now (REQ-CTX-1..4, ADR-0017).
+A context is private to its owner, never grants access, and answers only from its documents and
+passages the owner may search now (REQ-CTX-1..5, ADR-0017), streamed and as follow-ups too
+(ADR-0020).
 """
 
+import json
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -12,7 +15,7 @@ import httpx2
 import pytest
 
 from intellidoc_platform.adapters.outbound.memory.processing import hash_vector
-from intellidoc_platform.domain.contexts import CONTEXT_MAX_DOCUMENTS
+from intellidoc_platform.domain.contexts import CONTEXT_MAX_DOCUMENTS, CONTEXT_MAX_PASSAGES
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -320,3 +323,262 @@ def test_question_length_is_validated(api: Api) -> None:
 
     assert _ask(api, "carol", context_id, "").status_code == 422
     assert _ask(api, "carol", context_id, "x" * 501).status_code == 422
+
+
+# --- REQ-CTX-5: single passages ---------------------------------------------------------------
+
+
+def _chunk(api: Api, document_id: UUID, page: int) -> Chunk:
+    return next(c for c in api.store.chunks[document_id] if c.page == page)
+
+
+def _put_passage(api: Api, username: str, context_id: str, passage_id: UUID) -> httpx2.Response:
+    return api.client.put(
+        f"/contexts/{context_id}/passages/{passage_id}", headers=api.headers(username)
+    )
+
+
+def _passage_ids(response: httpx2.Response) -> list[str]:
+    assert response.status_code == 200, response.text
+    return [p["id"] for p in response.json()["passages"]]
+
+
+def test_the_passage_of_a_search_hit_can_be_added_on_its_own(api: Api, d1: UUID) -> None:
+    api.embedder.aliases[QUESTION] = D1_PAGES[1]
+    hits = api.client.post(
+        "/search", json={"query": QUESTION}, headers=api.headers("carol")
+    ).json()["items"]
+    hit = next(h for h in hits if h["document_id"] == str(d1))
+    context_id = _context(api, "carol")
+
+    response = _put_passage(api, "carol", context_id, UUID(hit["passage_id"]))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["documents"] == []
+    (passage,) = body["passages"]
+    assert passage == {
+        "id": hit["passage_id"],
+        "document_id": str(d1),
+        "document_name": "Rahmenvertrag.pdf",
+        "repository_id": str(api.repositories["R1"].id),
+        "repository_name": "Legal",
+        "page": 2,
+        "text": D1_PAGES[1],
+        "added_at": passage["added_at"],
+    }
+    listed = api.client.get("/contexts", headers=api.headers("carol")).json()["items"]
+    assert [(c["document_count"], c["passage_count"]) for c in listed] == [(0, 1)]
+
+
+def test_adding_a_passage_is_idempotent_and_removing_ignores_unselected(api: Api, d1: UUID) -> None:
+    context_id = _context(api, "carol")
+    page_2 = _chunk(api, d1, 2).id
+
+    _put_passage(api, "carol", context_id, page_2)
+    again = _put_passage(api, "carol", context_id, page_2)
+    removed = api.client.delete(
+        f"/contexts/{context_id}/passages/{page_2}", headers=api.headers("carol")
+    )
+    removed_again = api.client.delete(
+        f"/contexts/{context_id}/passages/{page_2}", headers=api.headers("carol")
+    )
+
+    assert _passage_ids(again) == [str(page_2)]
+    assert _passage_ids(removed) == []
+    assert _passage_ids(removed_again) == []
+
+
+@pytest.mark.parametrize("username", ["dave", "erin"])
+def test_passages_the_owner_cannot_read_are_not_added(api: Api, d1: UUID, username: str) -> None:
+    context_id = _context(api, username)
+
+    response = _put_passage(api, username, context_id, _chunk(api, d1, 2).id)
+
+    assert response.status_code == 404
+    assert response.json()["message"] == "The passage does not exist."
+
+
+def test_unknown_passages_and_other_owners_contexts_give_404(api: Api, d1: UUID) -> None:
+    context_id = _context(api, "carol")
+
+    assert _put_passage(api, "carol", context_id, uuid4()).status_code == 404
+    assert _put_passage(api, "alice", context_id, _chunk(api, d1, 2).id).status_code == 404
+
+
+def test_a_context_holds_at_most_100_passages(api: Api) -> None:
+    document = _add_document(api, "R1", "Seite.", name="Lang.pdf")
+    chunks = [
+        replace(_chunk(api, document.id, 1), id=uuid4(), seq=seq, page=seq + 1)
+        for seq in range(CONTEXT_MAX_PASSAGES + 1)
+    ]
+    with api.store.unit_of_work() as uow:
+        uow.chunks.replace(document.id, chunks)
+        uow.commit()
+    context_id = _context(api, "carol")
+    for chunk in chunks[:CONTEXT_MAX_PASSAGES]:
+        assert _put_passage(api, "carol", context_id, chunk.id).status_code == 200
+
+    response = _put_passage(api, "carol", context_id, chunks[-1].id)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "context_full"
+
+
+def test_a_passage_goes_away_when_its_document_is_processed_again(api: Api, d1: UUID) -> None:
+    context_id = _context(api, "carol")
+    _put_passage(api, "carol", context_id, _chunk(api, d1, 2).id)
+
+    with api.store.unit_of_work() as uow:
+        uow.chunks.replace(d1, [replace(c, id=uuid4()) for c in api.store.chunks[d1]])
+        uow.commit()
+    body = api.client.get(f"/contexts/{context_id}", headers=api.headers("carol")).json()
+
+    assert body["passages"] == []
+    assert body["unavailable_count"] == 0
+
+
+def test_revoked_access_hides_passages_and_counts_them(api: Api, d1: UUID) -> None:
+    context_id = _context(api, "carol")
+    _put_passage(api, "carol", context_id, _chunk(api, d1, 2).id)
+
+    with api.store.unit_of_work() as uow:
+        uow.memberships.remove(api.repositories["R1"].id, api.users["carol"].id)
+        uow.commit()
+    body = api.client.get(f"/contexts/{context_id}", headers=api.headers("carol")).json()
+
+    assert body["passages"] == []
+    assert body["unavailable_count"] == 1
+    assert _ask(api, "carol", context_id).json()["answered"] is False
+    assert api.answer_model.prompts == []
+
+
+def test_a_passage_alone_answers_only_from_that_passage(api: Api, d1: UUID) -> None:
+    api.embedder.aliases[QUESTION] = D1_PAGES[1]
+    page_2 = _chunk(api, d1, 2)
+    context_id = _context(api, "carol")
+    _put_passage(api, "carol", context_id, page_2.id)
+
+    body = _ask(api, "carol", context_id).json()
+
+    assert body["answered"] is True
+    assert [(s["document_id"], s["page"]) for s in body["sources"]] == [(str(d1), 2)]
+    (prompt,) = api.answer_model.prompts
+    assert [p.chunk_id for p in prompt.passages] == [page_2.id]
+
+
+def test_a_chosen_passage_reaches_the_model_even_if_it_is_unlike_the_question(
+    api: Api, d1: UUID
+) -> None:
+    """The user chose the passage; the model decides whether it answers (ADR-0017, rule 10)."""
+    api.embedder.aliases[QUESTION] = D1_PAGES[1]
+    context_id = _context(api, "carol")
+    _put_passage(api, "carol", context_id, _chunk(api, d1, 1).id)
+
+    body = _ask(api, "carol", context_id).json()
+
+    assert body["answered"] is True
+    assert {(s["document_id"], s["page"]) for s in body["sources"]} == {(str(d1), 1)}
+    assert [(p.document_id, p.page) for p in api.answer_model.prompts[0].passages] == [(d1, 1)]
+
+
+INVOICE = "Rechnung Nr. 4711: AirPods Pro 3 MagSafe, Menge 1, Einzelpreis 279,00 EUR."
+VAGUE = "what did i buy?"
+
+
+def test_a_question_about_a_context_needs_no_similarity_to_its_documents(api: Api) -> None:
+    invoice = _add_document(api, "R1", INVOICE, name="AirPods.pdf")
+    context_id = _context(api, "carol", [invoice.id])
+
+    in_context = _ask(api, "carol", context_id, VAGUE).json()
+    everywhere = api.client.post(
+        "/answers", json={"question": VAGUE}, headers=api.headers("carol")
+    ).json()
+
+    assert in_context["answered"] is True
+    assert {s["document_id"] for s in in_context["sources"]} == {str(invoice.id)}
+    assert api.answer_model.prompts[0].passages[0].text == INVOICE
+    # Outside a context the relevance rule still applies (REQ-ANS-4).
+    assert everywhere["answered"] is False
+
+
+def test_without_the_embedding_service_a_context_still_reaches_the_model(api: Api) -> None:
+    invoice = _add_document(api, "R1", INVOICE, name="AirPods.pdf")
+    context_id = _context(api, "carol", [invoice.id])
+    api.embedder.available = False
+
+    body = _ask(api, "carol", context_id, VAGUE).json()
+
+    assert body["answered"] is True
+    assert body["semantic"] is False
+    assert {s["document_id"] for s in body["sources"]} == {str(invoice.id)}
+
+
+def test_passages_of_a_context_that_match_the_question_come_first(api: Api, d1: UUID) -> None:
+    api.embedder.aliases[QUESTION] = D1_PAGES[1]
+    context_id = _context(api, "carol", [d1])
+
+    _ask(api, "carol", context_id)
+
+    pages = [p.page for p in api.answer_model.prompts[0].passages]
+    assert pages[0] == 2
+    assert sorted(pages) == [1, 2, 3]
+
+
+def test_documents_and_passages_of_a_context_are_searched_together(api: Api, d1: UUID) -> None:
+    api.embedder.aliases[QUESTION] = D1_PAGES[1]
+    other = _add_document(
+        api, "R1", "Die Frist beträgt sechs Wochen.", name="Andere.pdf", vector_of=D1_PAGES[1]
+    )
+    context_id = _context(api, "carol", [other.id])
+    _put_passage(api, "carol", context_id, _chunk(api, d1, 2).id)
+
+    body = _ask(api, "carol", context_id).json()
+
+    assert {(s["document_id"], s["page"]) for s in body["sources"]} == {
+        (str(other.id), 1),
+        (str(d1), 2),
+    }
+
+
+def test_a_context_question_can_be_a_streamed_follow_up(api: Api, d1: UUID) -> None:
+    api.embedder.aliases[QUESTION] = D1_PAGES[1]
+    api.answer_model.reply = lambda prompt: QUESTION if not prompt.passages else "Drei Monate [1]."
+    context_id = _context(api, "carol", [d1])
+
+    response = api.client.post(
+        f"/contexts/{context_id}/answers/stream",
+        json={
+            "question": "Und die Frist?",
+            "history": [{"question": "Was regelt der Vertrag?", "answer": "Ersatzteile [1]."}],
+        },
+        headers=api.headers("carol"),
+    )
+
+    assert response.status_code == 200
+    names = [
+        line.removeprefix("event: ")
+        for line in response.text.splitlines()
+        if line.startswith("event: ")
+    ]
+    assert names[0] == "start"
+    assert names[-1] == "done"
+    done = json.loads(response.text.strip().split("\n\n")[-1].split("data: ", 1)[1])
+    assert done["answer"] == "Drei Monate [1]."
+    assert done["search_question"] == QUESTION
+
+
+def test_an_empty_context_streams_only_done(api: Api) -> None:
+    context_id = _context(api, "carol")
+
+    response = api.client.post(
+        f"/contexts/{context_id}/answers/stream",
+        json={"question": QUESTION},
+        headers=api.headers("carol"),
+    )
+
+    assert response.status_code == 200
+    assert [line for line in response.text.splitlines() if line.startswith("event: ")] == [
+        "event: done"
+    ]
+    assert api.answer_model.prompts == []

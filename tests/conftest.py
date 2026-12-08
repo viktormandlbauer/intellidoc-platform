@@ -40,7 +40,8 @@ def clean_postgres(postgres_engine: Engine) -> Engine:
         connection.execute(
             text(
                 "TRUNCATE users, repositories, repository_memberships, documents, outbox_jobs,"
-                " chunks, system_settings, contexts, context_documents, extraction_templates,"
+                " chunks, system_settings, contexts, context_documents, context_passages,"
+                " extraction_templates,"
                 " repository_templates, document_extractions, field_values"
             )
         )
