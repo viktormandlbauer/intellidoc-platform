@@ -55,13 +55,15 @@ The web client ([ADR-0013](adr/0013-build-web-client-with-react-typescript-and-v
 | Search filters (name, uploader, upload time, documents, kind of match) and facets | REQ-SRCH-7…9 (US-17) |
 | Saved contexts and questions about a context | REQ-CTX-1…4 (US-18) |
 | Passage map with a question placed in it | REQ-MAP-1…3 (US-19) |
+| Extraction templates (global and per repository), extraction of template fields with the local model, manual correction | REQ-EXT-1…9 (US-20…22), NFR-10 |
+| Search by extracted fields: field conditions, field facets, order by field, values in matching and hits | REQ-SRCH-10…13 (US-23) |
 
 ## 5. Excluded
 
 | Feature | Reason |
 |---|---|
 | PDF/A archive version and veraPDF validation | No user value for the core use case; large extra pipeline. Originals are retained, so it can be added later. |
-| Automatic classification, labels, label filter and facets | Needs a taxonomy and its management first; not required for finding documents. |
+| Automatic classification, labels, label filter and facets | Needs a taxonomy and its management first; not required for finding documents. Extraction templates (US-20…23) are chosen explicitly at upload or by the repository's default, not by classification. |
 | Reviewer role and review workflow | Depends on classification. Its removal also allows simple hierarchical roles. |
 | OIDC / single sign-on | Local login suffices for the MVP; authentication is kept behind one interface so it can be added. |
 | Replacing a document's content while keeping its ID | Covered by upload + deactivate; replacing content complicates idempotency and permission semantics. |
@@ -79,7 +81,7 @@ The web client ([ADR-0013](adr/0013-build-web-client-with-react-typescript-and-v
 | Embedding model BAAI/bge-m3 (MIT), served by text-embeddings-inference (Apache-2.0) | Semantic search; one shared embedding service ([ADR-0001](adr/0001-use-api-worker-pool-and-postgresql-search.md), [ADR-0014](adr/0014-use-bge-m3-as-embedding-model.md)) | Free, local; about 2 to 3 GB RAM and CPU time per chunk | Chosen before the evaluation set exists → confirmed or replaced by the NFR-3 evaluation (C-2) |
 | PostgreSQL with pgvector (local) | Metadata, users, roles, status, outbox, and the keyword + vector index | Free, self-hosted; one container for metadata and index | Lexical ranking weaker than BM25 → exact-term guarantee (REQ-SRCH-4) checked by the evaluation set. See [ADR-0009](adr/0009-use-postgresql-with-pgvector-as-search-index.md) for ranking fallbacks |
 | RabbitMQ | Job queue between API and workers ([ADR-0007](adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)) | Free, self-hosted; one extra container | Extra container to operate |
-| Open language model (local), Qwen3-4B-Instruct-2507 on llama.cpp ([ADR-0015](adr/0015-use-qwen3-4b-instruct-as-local-answer-model.md)) | Answer generation (US-13), default | Free, local; RAM depends on model size | Inference competes with OCR and embedding for resources. Compare models against the evaluation set and NFR-9. |
+| Open language model (local), Qwen3-4B-Instruct-2507 on llama.cpp ([ADR-0015](adr/0015-use-qwen3-4b-instruct-as-local-answer-model.md)) | Answer generation (US-13), default; field extraction (US-21, [ADR-0019](adr/0019-extract-template-fields-with-the-local-model-after-indexing.md)), always local | Free, local; RAM depends on model size | Inference competes with OCR and embedding for resources, and extraction competes with answers for the model's slots. Compare models against the evaluation sets, NFR-9 and NFR-10. |
 | External LLM provider (optional, [ADR-0010](adr/0010-generate-answers-locally-with-opt-in-external-provider.md)) | Answer generation (US-13), opt-in alternative via the same interface | Pay per token; no local RAM | Opt-in sends the question and selected passages to the provider. Provider selection, contract tests and outage behaviour are in ADR-0010. |
 | Object storage (RustFS, S3-compatible, local) | Originals | Free, self-hosted (Apache-2.0) | Basic S3 operations and contract tests allow a replacement store ([ADR-0011](adr/0011-store-originals-in-rustfs.md)). |
 | Reverse proxy, Caddy (Apache-2.0, [ADR-0016](adr/0016-use-caddy-as-reverse-proxy.md)) | TLS termination (NFR-4), upload size limit | Free, self-hosted; one extra container | Certificates from the operator, or from Caddy's internal certificate authority for local use and the demo, which needs a persistent volume |

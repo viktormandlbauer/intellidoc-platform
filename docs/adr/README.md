@@ -48,3 +48,4 @@ Conventions that are easy to change (logging library, endpoint naming, linting) 
 | [0016](0016-use-caddy-as-reverse-proxy.md) | Use Caddy as the reverse proxy | proposed | assumption A-4 |
 | [0017](0017-answer-questions-about-saved-contexts-through-filtered-search.md) | Answer questions about saved contexts through filtered search | proposed | – |
 | [0018](0018-lay-out-the-passage-map-with-umap-in-the-api.md) | Lay out the passage map with UMAP in the API | proposed | – |
+| [0019](0019-extract-template-fields-with-the-local-model-after-indexing.md) | Extract template fields with the local model after indexing | proposed | – |

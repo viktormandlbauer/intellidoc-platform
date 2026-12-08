@@ -22,6 +22,7 @@ The [ADRs](adr/README.md) give the rationale and details for each decision.
 | – | Processing jobs are delivered via RabbitMQ with a transactional outbox. | [ADR-0007](adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md) |
 | – | Originals are stored in RustFS via the S3 API. | [ADR-0011](adr/0011-store-originals-in-rustfs.md) |
 | – | Uploads are validated in a temporary file; the original is stored before the metadata is committed. | [ADR-0012](adr/0012-validate-uploads-before-storing-original-and-metadata.md) |
+| – | Template fields are extracted by the local model in a separate job after indexing, stored as typed values and used by search as filters, facets, order and a `fields` chunk. | [ADR-0019](adr/0019-extract-template-fields-with-the-local-model-after-indexing.md) |
 
 ### 1.2 Open constraints
 
@@ -125,12 +126,14 @@ C4Component
     Component(indexer, "Indexer", "Python, SQL", "One transaction: lock doc, check active and attempt, replace chunks, set indexed")
     Component(sweep, "Recovery sweep", "Python, SQL", "Startup and periodic: expired lease → pending with next generation, or failed after repeated interruptions")
     Component(dlq, "Dead-letter consumer", "AMQP client", "Undeliverable job of the current generation, active document → failed, step deliver")
+    Component(fields, "Field extractor", "Python", "Extraction job (ADR-0019): first pages of the chunks + template → typed values, fields chunk; fenced writes")
   }
   Container(embed, "Embedding service", "HTTP", "")
+  Container(llm, "Answer model service", "HTTP", "Local only for extraction")
   ContainerDb(pg, "PostgreSQL", "pgvector", "")
   ContainerDb(s3, "RustFS", "", "")
 
-  Rel(mq, consumer, "Job(document_id, enqueue_generation)", "AMQP")
+  Rel(mq, consumer, "Job(kind, document_id, enqueue_generation)", "AMQP")
   Rel(consumer, runner, "Runs")
   Rel(runner, pg, "pending → processing → indexed | failed", "SQL")
   Rel(runner, extract, "1. extract and chunk, until the deadline")
@@ -143,6 +146,10 @@ C4Component
   Rel(sweep, pg, "Reset or fail, outbox row", "SQL")
   Rel(mq, dlq, "Dead-lettered job", "AMQP")
   Rel(dlq, pg, "Set failed", "SQL")
+  Rel(consumer, fields, "Runs extract jobs")
+  Rel(fields, llm, "Chat completion with JSON schema", "HTTP")
+  Rel(fields, embed, "Embeds fields chunk", "HTTP")
+  Rel(fields, pg, "pending → extracting → extracted | failed, values", "SQL")
 
   UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
@@ -186,7 +193,7 @@ C4Component
 
 ### 4.3 Runtime flows
 
-The [sequence diagrams](../diagrams/sequence.md) show the order of calls for sign-in, authenticated requests, upload, outbox relay, processing, recovery, search, generated answers, download and document deactivation.
+The [sequence diagrams](../diagrams/sequence.md) show the order of calls for sign-in, authenticated requests, upload, outbox relay, processing, recovery, search, generated answers, download, document deactivation and field extraction.
 The [state diagram](../diagrams/state.md) shows how these flows change a document's processing status.
 
 ## 5. How the key requirements are met
