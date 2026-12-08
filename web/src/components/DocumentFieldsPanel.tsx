@@ -138,6 +138,8 @@ export function DocumentFieldsPanel({ document, onGoToPage }: Props) {
                   variant="default"
                   leftSection={<IconRefresh size={14} />}
                   loading={restart.isPending}
+                  // A running extraction is not restarted; the button returns once it ends.
+                  disabled={data.status === 'pending' || data.status === 'extracting'}
                   onClick={() => restart.mutate()}
                 >
                   Extract again
@@ -253,7 +255,12 @@ function FieldRow({ documentId, spec, value, canChange, onGoToPage, onSaved }: F
                   placeholder={spec.type === 'date' ? 'YYYY-MM-DD' : spec.type === 'number' ? '1234.56' : undefined}
                   value={draft}
                   onChange={(event) => setDraft(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && draft.trim() !== '') save.mutate(draft.trim())
+                    if (event.key === 'Escape') setDraft(null)
+                  }}
                   maxLength={1000}
+                  autoFocus
                 />
               )}
               <ActionIcon

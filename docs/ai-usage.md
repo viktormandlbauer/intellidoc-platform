@@ -840,7 +840,8 @@ Generated with Claude Code (Opus 5.5).
 - **API:** `/templates`, `/repositories/{id}/templates`, `/repositories/{id}/default-template`, `/documents/{id}/extraction` with template, restart and values, the upload's `template` query parameter, and `fields`, `field_facets` and `order` on `POST /search`.
 - **Web client:** a Templates page, a Templates tab in the repository with default and enabled global templates, a template choice at upload, the extracted values with correction on the document page, and a Fields panel on the search page with conditions, facets and order; values are shown on the hits.
 - **Checks:** ruff, mypy, import-linter, all unit tests and the contract tests on both adapters with PostgreSQL passed locally; the web client's typecheck, oxlint, vitest and build passed.
-  The screens were tried in the browser against a local API on PostgreSQL with seeded invoices; the worker with a real model and the integration tests were not run.
+  The screens were tried in the browser against the full Compose stack with the local answer model (`qwen3-4b-instruct-2507`): three generated invoices (German and English) were uploaded with the repository default, extracted in about 9 seconds each with correct numbers, totals and dates, and found by field conditions, facets and order; a manual value survived extracting again.
+  The vendor was once extracted with its address; the integration tests were not run.
 
 | Item | AI choice | Why it needs checking |
 |---|---|---|
