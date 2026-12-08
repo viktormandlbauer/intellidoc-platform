@@ -6,7 +6,7 @@ interface Props {
   value: FilterState
   onChange: (value: FilterState) => void
   repositories: readonly Repository[]
-  /** Counts of the last result, shown next to repositories and uploaders (REQ-SRCH-8). */
+  /** Counts of the last result, shown next to repositories and uploaders (REQ-SRCH-9). */
   facets: Facets | undefined
   /** Uploaders seen in earlier results, so a selected one stays listed when it has no hits. */
   knownUploaders: ReadonlyMap<string, string>
@@ -75,7 +75,7 @@ export function SearchFiltersPanel({ value, onChange, repositories, facets, know
           <Chip.Group
             multiple
             value={value.match}
-            // At least one kind of match must stay selected (REQ-SRCH-7).
+            // At least one kind of match must stay selected (REQ-SRCH-8).
             onChange={(kinds) => kinds.length > 0 && set('match', kinds as FilterState['match'])}
           >
             <Group gap="xs">

@@ -1801,7 +1801,7 @@
           "search"
         ],
         "summary": "Search documents (Reader)",
-        "description": "Hybrid keyword, exact-term and semantic search (REQ-SRCH-1..4).\n\nSearches only active, indexed documents in active repositories in which the Principal\ncurrently holds a role (Global Admin: all active repositories), read on every request\n(REQ-ACL-5, REQ-ACL-6). Returns one hit per document with the page and an excerpt of its best\npassage, ordered by relevance, and the number of hits per repository and per uploader\n(facets). `filters` narrows hits, total and facets by document, uploader, name, upload time\nand kind of match (REQ-SRCH-6..8). A listed repository without a role returns 404; if the\nrepositories cannot be read, 503 and nothing is searched. If the embedding service does not\nanswer in time, the search runs on keywords and exact terms only and `semantic` is false.\n\nThe query is sent in the body, not in the URL, so it does not end up in access logs.",
+        "description": "Hybrid keyword, exact-term and semantic search (REQ-SRCH-1..4).\n\nSearches only active, indexed documents in active repositories in which the Principal\ncurrently holds a role (Global Admin: all active repositories), read on every request\n(REQ-ACL-5, REQ-ACL-6). Returns one hit per document with the page and an excerpt of its best\npassage, ordered by relevance, and the number of hits per repository and per uploader\n(facets). `filters` narrows hits, total and facets by document, uploader, name, upload time\nand kind of match (REQ-SRCH-7..9). A listed repository without a role returns 404; if the\nrepositories cannot be read, 503 and nothing is searched. If the embedding service does not\nanswer in time, the search runs on keywords and exact terms only and `semantic` is false.\n\n`filter` narrows the hits with a boolean expression of terms (REQ-SRCH-6), built from nested\n`and`, `or` and `not` blocks; it is evaluated per document. With a filter the query may be\nleft out. Both kinds of filter can be combined; a hit must satisfy both.\n\nThe query is sent in the body, not in the URL, so it does not end up in access logs.",
         "operationId": "search_api_v1_search_post",
         "requestBody": {
           "content": {
@@ -2750,6 +2750,54 @@
   },
   "components": {
     "schemas": {
+      "AndFilter": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "and",
+            "title": "Type"
+          },
+          "operands": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/TermFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/AndFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/OrFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/NotFilter"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "and": "#/components/schemas/AndFilter",
+                  "not": "#/components/schemas/NotFilter",
+                  "or": "#/components/schemas/OrFilter",
+                  "term": "#/components/schemas/TermFilter"
+                }
+              }
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Operands"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "operands"
+        ],
+        "title": "AndFilter",
+        "description": "Documents for which every operand holds."
+      },
       "AnswerRequest": {
         "properties": {
           "question": {
@@ -3358,7 +3406,7 @@
           "uploaders"
         ],
         "title": "FacetsResponse",
-        "description": "Hits of the whole filtered result list per value, most hits first (REQ-SRCH-8)."
+        "description": "Hits of the whole filtered result list per value, most hits first (REQ-SRCH-9)."
       },
       "HealthResponse": {
         "properties": {
@@ -3601,7 +3649,7 @@
           "semantic"
         ],
         "title": "MatchKind",
-        "description": "The sub-queries of the hybrid search (ADR-0009) a search may run (REQ-SRCH-7)."
+        "description": "The sub-queries of the hybrid search (ADR-0009) a search may run (REQ-SRCH-8)."
       },
       "MemberListResponse": {
         "properties": {
@@ -3680,6 +3728,97 @@
           "role"
         ],
         "title": "MemberRoleUpdate"
+      },
+      "NotFilter": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "not",
+            "title": "Type"
+          },
+          "operand": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TermFilter"
+              },
+              {
+                "$ref": "#/components/schemas/AndFilter"
+              },
+              {
+                "$ref": "#/components/schemas/OrFilter"
+              },
+              {
+                "$ref": "#/components/schemas/NotFilter"
+              }
+            ],
+            "title": "Operand",
+            "discriminator": {
+              "propertyName": "type",
+              "mapping": {
+                "and": "#/components/schemas/AndFilter",
+                "not": "#/components/schemas/NotFilter",
+                "or": "#/components/schemas/OrFilter",
+                "term": "#/components/schemas/TermFilter"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "operand"
+        ],
+        "title": "NotFilter",
+        "description": "Documents for which the operand does not hold."
+      },
+      "OrFilter": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "or",
+            "title": "Type"
+          },
+          "operands": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/TermFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/AndFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/OrFilter"
+                },
+                {
+                  "$ref": "#/components/schemas/NotFilter"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "and": "#/components/schemas/AndFilter",
+                  "not": "#/components/schemas/NotFilter",
+                  "or": "#/components/schemas/OrFilter",
+                  "term": "#/components/schemas/TermFilter"
+                }
+              }
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Operands"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "operands"
+        ],
+        "title": "OrFilter",
+        "description": "Documents for which at least one operand holds."
       },
       "ProcessingStatus": {
         "type": "string",
@@ -3902,7 +4041,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SearchFilters",
-        "description": "Conditions that narrow a search or the passages of an answer; all must hold (REQ-SRCH-6,\nREQ-SRCH-7). Filtered-out documents count nowhere: not in hits, totals or facets."
+        "description": "Conditions that narrow a search or the passages of an answer; all must hold (REQ-SRCH-7,\nREQ-SRCH-8). Filtered-out documents count nowhere: not in hits, totals or facets."
       },
       "SearchHitResponse": {
         "properties": {
@@ -3965,13 +4104,85 @@
       "SearchRequest": {
         "properties": {
           "query": {
-            "type": "string",
-            "maxLength": 500,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Query",
-            "description": "Free text or an exact term, e.g. a contract number (REQ-SRCH-1)",
+            "description": "Free text or an exact term, e.g. a contract number (REQ-SRCH-1); ranks the hits. May be left out if `filter` is given.",
             "examples": [
               "2024-117"
+            ]
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TermFilter"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AndFilter"
+                  },
+                  {
+                    "$ref": "#/components/schemas/OrFilter"
+                  },
+                  {
+                    "$ref": "#/components/schemas/NotFilter"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "type",
+                  "mapping": {
+                    "and": "#/components/schemas/AndFilter",
+                    "not": "#/components/schemas/NotFilter",
+                    "or": "#/components/schemas/OrFilter",
+                    "term": "#/components/schemas/TermFilter"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filter",
+            "description": "Only documents for which this boolean expression holds are hits. Blocks of type `term`, `and`, `or` and `not`, nested up to 6 levels with at most 20 terms. A term holds for a document if one of its passages contains it as a phrase; `and` holds even if its terms are on different pages. Without `query`, the filter needs a term that is not negated, and the hits are ranked by how many of its terms the best passage contains.",
+            "examples": [
+              {
+                "operands": [
+                  {
+                    "operands": [
+                      {
+                        "text": "Rechnung",
+                        "type": "term"
+                      },
+                      {
+                        "text": "invoice",
+                        "type": "term"
+                      }
+                    ],
+                    "type": "or"
+                  },
+                  {
+                    "text": "2024-117",
+                    "type": "term"
+                  },
+                  {
+                    "operand": {
+                      "text": "Entwurf",
+                      "type": "term"
+                    },
+                    "type": "not"
+                  }
+                ],
+                "type": "and"
+              }
             ]
           },
           "repository_ids": {
@@ -4020,9 +4231,6 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "query"
-        ],
         "title": "SearchRequest",
         "description": "A search over all repositories the Principal may search, or the listed ones."
       },
@@ -4052,7 +4260,7 @@
           "semantic": {
             "type": "boolean",
             "title": "Semantic",
-            "description": "false if semantic matching was asked for but the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009)"
+            "description": "false if semantic matching was asked for but the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009); also false for a search by filter only"
           },
           "facets": {
             "$ref": "#/components/schemas/FacetsResponse"
@@ -4068,6 +4276,32 @@
           "facets"
         ],
         "title": "SearchResponse"
+      },
+      "TermFilter": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "term",
+            "title": "Type"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text",
+            "examples": [
+              "2024-117"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "TermFilter",
+        "description": "Documents with a chunk that contains the text as a phrase (stemmed or word for word)."
       },
       "TextSearchConfig": {
         "type": "string",

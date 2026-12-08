@@ -361,6 +361,112 @@ def test_unreachable_index_returns_503(api: Api) -> None:
     assert _search(api, "carol").status_code == 503
 
 
+# --- Boolean filter ---------------------------------------------------------------------------
+
+
+def _term(text: str) -> dict[str, Any]:
+    return {"type": "term", "text": text}
+
+
+def _filter(api: Api, username: str, search_filter: dict[str, Any], **body: Any) -> httpx2.Response:
+    return api.client.post(
+        "/search", json={"filter": search_filter, **body}, headers=api.headers(username)
+    )
+
+
+def test_ac_7_7_filter_alone_finds_documents_with_and_or_not(api: Api) -> None:
+    invoice = _add_document(api, "R1", "Rechnung 2024-117 für Ersatzteile.", name="Rechnung.pdf")
+    _add_document(api, "R1", "Rechnung 2024-117, Entwurf.", name="Entwurf.pdf")
+    _add_document(api, "R1", "Mahnung 2024-117.", name="Mahnung.pdf")
+    search_filter = {
+        "type": "and",
+        "operands": [
+            {"type": "or", "operands": [_term("Rechnung"), _term("Rahmenvertrag")]},
+            _term(TERM),
+            {"type": "not", "operand": _term("Entwurf")},
+        ],
+    }
+
+    response = _filter(api, "carol", search_filter)
+
+    assert set(_ids(response)) == {str(api.documents["D1"].id), str(invoice.id)}
+    body = response.json()
+    assert body["total"] == 2
+    assert body["semantic"] is False
+    assert all(TERM in hit["excerpt"] for hit in body["items"])
+
+
+def test_filter_narrows_a_query(api: Api) -> None:
+    _add_document(api, "R1", "Verweis auf 2024-117.")
+
+    response = _search(api, "carol", filter={"type": "not", "operand": _term("Verweis")})
+
+    assert _ids(response) == [str(api.documents["D1"].id)]
+    assert response.json()["semantic"] is True
+
+
+def test_boolean_filter_and_metadata_filters_combine(api: Api) -> None:
+    """REQ-SRCH-6 and REQ-SRCH-7: a hit satisfies both, also without a query."""
+    invoice = _add_document(api, "R1", "Rechnung 2024-117.", name="Rechnung.pdf")
+
+    response = _filter(api, "carol", _term(TERM), filters={"name": "rechnung"})
+
+    # D1 also contains the term, but its name does not match.
+    assert _ids(response) == [str(invoice.id)]
+    assert response.json()["total"] == 1
+
+
+@pytest.mark.parametrize("actor", sorted(FINDS_D1))
+def test_ac_8_4_filter_finds_only_documents_the_role_may_search(api: Api, actor: str) -> None:
+    ids = _ids(_filter(api, actor, _term(TERM)))
+
+    assert (str(api.documents["D1"].id) in ids) is FINDS_D1[actor]
+
+
+@pytest.mark.parametrize(
+    "search_filter",
+    [
+        {"type": "not", "operand": _term(TERM)},
+        {"type": "and", "operands": []},
+        {"type": "xor", "operands": [_term(TERM)]},
+        {"type": "term", "text": ""},
+        {"type": "term", "text": "   "},
+        {"type": "term", "text": TERM, "extra": 1},
+        {"type": "or", "operands": [_term(str(n)) for n in range(21)]},
+        {
+            "type": "and",
+            "operands": [
+                {"type": "or", "operands": [_term(f"{group}-{n}") for n in range(11)]}
+                for group in ("a", "b")
+            ],
+        },
+        {
+            "type": "not",
+            "operand": {
+                "type": "not",
+                "operand": {
+                    "type": "not",
+                    "operand": {
+                        "type": "not",
+                        "operand": {
+                            "type": "not",
+                            "operand": {"type": "not", "operand": _term(TERM)},
+                        },
+                    },
+                },
+            },
+        },
+        "2024-117",
+    ],
+)
+def test_invalid_filters_return_422(api: Api, search_filter: Any) -> None:
+    response = _filter(api, "carol", search_filter)
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "validation_error"
+    assert api.search_index.calls == 0
+
+
 # --- Validation -------------------------------------------------------------------------------
 
 

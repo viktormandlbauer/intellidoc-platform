@@ -14,6 +14,11 @@ document, status ``indexed``, active repository and the ``SearchFilter`` before 
   iterative scans, so a restrictive scope does not starve it), then those below the minimum
   similarity are dropped.
 
+With a boolean filter (AND, OR, NOT over terms), a ``matched`` CTE holds the permitted documents
+it selects, evaluated per document with one ``EXISTS`` per term; every sub-query is restricted to
+them, and a fourth one, ``flt``, adds the best chunk of each by its number of positive terms, so
+that a filter alone finds documents. Terms are bound parameters, never part of the statement.
+
 The candidates are fused with weighted Reciprocal Rank Fusion. ``search`` collapses them to the
 best chunk per document, counts the documents and their facets; ``passages`` returns the top
 chunks. ``embedded_passages`` reads the vectors of the same chunks for the passage map, without
@@ -25,6 +30,7 @@ import logging
 import re
 from array import array
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -42,15 +48,20 @@ from intellidoc_platform.domain.errors import ServiceUnavailable
 from intellidoc_platform.domain.maps import EmbeddedPassage, EmbeddedPassages, MapPassage
 from intellidoc_platform.domain.search import (
     NO_FILTER,
+    AllOf,
+    AnyOf,
     Facets,
     FacetValue,
+    Filter,
     HitPage,
     MatchKind,
+    Not,
     Passage,
     Ranking,
     SearchFilter,
     SearchHit,
     SearchQuery,
+    Term,
     excerpt,
 )
 
@@ -89,8 +100,8 @@ def _like_pattern(value: str) -> str:
     return f"%{escaped}%"
 
 
-def _permitted(p: _Params, scope: RepositoryScope, filters: SearchFilter) -> str:
-    """The filter of every sub-query (ADR-0005, ADR-0009, ADR-0017)."""
+def _conditions(p: _Params, scope: RepositoryScope, filters: SearchFilter) -> list[str]:
+    """What a document ``d`` of repository ``r`` must satisfy (ADR-0005, ADR-0009, ADR-0017)."""
     conditions = [
         f"d.repository_id = ANY({p('scope', sorted(scope.repository_ids, key=str), _UUIDS)})",
         "d.active",
@@ -112,6 +123,17 @@ def _permitted(p: _Params, scope: RepositoryScope, filters: SearchFilter) -> str
     if filters.uploaded_before is not None:
         end = p("uploaded_before", filters.uploaded_before, DateTime(timezone=True))
         conditions.append(f"d.uploaded_at < {end}")
+    return conditions
+
+
+def _permitted(
+    p: _Params, scope: RepositoryScope, filters: SearchFilter, *, selected: bool = False
+) -> str:
+    """The filter of every sub-query; ``selected`` also restricts it to the documents of the
+    ``matched`` CTE of a boolean filter."""
+    conditions = _conditions(p, scope, filters)
+    if selected:
+        conditions.append("d.id IN (SELECT id FROM matched)")
     return """
         FROM chunks c
         JOIN documents d ON d.id = c.document_id
@@ -174,6 +196,84 @@ vec AS (
 )"""
 
 
+# --- Boolean filter ---------------------------------------------------------------------------
+
+
+def _term_match(chunk: str, term: str) -> str:
+    """A filter term holds for a chunk: as a phrase in the chunk's language or in ``simple``."""
+    return f"""({chunk}.tsv_simple @@ phraseto_tsquery('simple', {term})
+            OR ({chunk}.text_search_config = 'german'
+                AND {chunk}.tsv @@ phraseto_tsquery('german', {term}))
+            OR ({chunk}.text_search_config = 'english'
+                AND {chunk}.tsv @@ phraseto_tsquery('english', {term})))"""
+
+
+@dataclass(frozen=True)
+class _CompiledFilter:
+    """The filter as SQL; every term is a bound parameter, never part of the statement."""
+
+    condition: str
+    """Holds for the document ``d``."""
+    hits: str | None
+    """Number of positive terms in the chunk ``c``; ``None`` without positive terms."""
+
+
+def _compile(p: _Params, search_filter: Filter, positive: list[str]) -> _CompiledFilter:
+    names: dict[str, str] = {}
+
+    def term(text: str) -> str:
+        if text not in names:
+            names[text] = p(f"term_{len(names)}", text, Text)
+        return names[text]
+
+    def condition(node: Filter) -> str:
+        match node:
+            case Term(text):
+                return (
+                    "EXISTS (SELECT 1 FROM chunks x WHERE x.document_id = d.id\n"
+                    f"            AND {_term_match('x', term(text))})"
+                )
+            case AllOf(operands):
+                return "(" + "\n        AND ".join(condition(o) for o in operands) + ")"
+            case AnyOf(operands):
+                return "(" + "\n        OR ".join(condition(o) for o in operands) + ")"
+            case Not(operand):
+                return f"NOT {condition(operand)}"
+
+    where = condition(search_filter)
+    hits = " + ".join(f"CAST({_term_match('c', term(text))} AS integer)" for text in positive)
+    return _CompiledFilter(condition=where, hits=hits or None)
+
+
+def _matched(conditions: list[str], condition: str) -> str:
+    """The permitted documents the filter selects, evaluated once per statement."""
+    where = "\n      AND ".join([*conditions, condition])
+    return f"""
+matched AS (
+    SELECT d.id
+    FROM documents d
+    JOIN repositories r ON r.id = d.repository_id
+    WHERE {where}
+)"""
+
+
+def _filtered(hits: str, candidates: str) -> str:
+    """The best chunk of each selected document by its number of positive terms."""
+    return f"""
+flt AS (
+    SELECT id, ROW_NUMBER() OVER (ORDER BY hits DESC, document_id) AS rn
+    FROM (
+        SELECT DISTINCT ON (c.document_id) c.id, c.document_id, {hits} AS hits
+        FROM chunks c
+        JOIN matched m ON m.id = c.document_id
+        ORDER BY c.document_id, hits DESC, c.seq
+    ) AS best
+    WHERE hits > 0
+    ORDER BY hits DESC, document_id
+    LIMIT {candidates}
+)"""
+
+
 class _Builder:
     """Builds the ``WITH`` clause of the sub-queries and their fusion for one query."""
 
@@ -204,36 +304,52 @@ class _Builder:
         return self.params("model", self._embedding_model, Text)
 
     def with_clause(self) -> str | None:
-        """``None`` if no sub-query can run: no match kind, or only semantic without a vector."""
-        p, ranking, match = self.params, self._ranking, self._filters.match
-        permitted = _permitted(p, self._scope, self._filters)
-        q = p("q", self._query.text, Text)
+        """``None`` if no sub-query can run: no match kind, or only semantic without a vector,
+        and no boolean filter with a positive term."""
+        p, ranking, match, query = self.params, self._ranking, self._filters.match, self._query
+        compiled = (
+            None
+            if query.search_filter is None
+            else _compile(p, query.search_filter, query.positive_terms)
+        )
+        selected = compiled is not None
+        permitted = _permitted(p, self._scope, self._filters, selected=selected)
         candidates = p("candidates", ranking.candidates, Integer)
         rrf_k = p("rrf_k", ranking.rrf_k, Integer)
         ctes: list[str] = []
         parts: list[str] = []
-        if MatchKind.KEYWORD in match:
-            ctes.append(_language(permitted, q, candidates))
-            weight = p("language_weight", ranking.language_weight, Float)
-            parts.append(
-                f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM lang"
-            )
-        if MatchKind.EXACT in match:
-            trigram = len(self._query.text) <= ranking.trigram_max_query_length
-            ctes.append(_exact(permitted, q, candidates, trigram=trigram))
-            weight = p("exact_weight", ranking.exact_weight, Float)
-            parts.append(f"SELECT id, {weight} / ({rrf_k} + rn) AS score, phrase FROM exact")
-        if MatchKind.SEMANTIC in match and self.vector:
-            minimum = p(
-                "min_similarity",
-                self._filters.min_similarity_above(ranking.min_similarity),
-                Float,
-            )
-            ctes.append(
-                _vector(permitted, self.vector_param(), self.model_param(), candidates, minimum)
-            )
-            weight = p("vector_weight", ranking.vector_weight, Float)
-            parts.append(f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM vec")
+        if compiled is not None:
+            ctes.append(_matched(_conditions(p, self._scope, self._filters), compiled.condition))
+        if query.text is not None:
+            q = p("q", query.text, Text)
+            if MatchKind.KEYWORD in match:
+                ctes.append(_language(permitted, q, candidates))
+                weight = p("language_weight", ranking.language_weight, Float)
+                parts.append(
+                    f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM lang"
+                )
+            if MatchKind.EXACT in match:
+                trigram = len(query.text) <= ranking.trigram_max_query_length
+                ctes.append(_exact(permitted, q, candidates, trigram=trigram))
+                weight = p("exact_weight", ranking.exact_weight, Float)
+                parts.append(f"SELECT id, {weight} / ({rrf_k} + rn) AS score, phrase FROM exact")
+            if MatchKind.SEMANTIC in match and self.vector:
+                minimum = p(
+                    "min_similarity",
+                    self._filters.min_similarity_above(ranking.min_similarity),
+                    Float,
+                )
+                ctes.append(
+                    _vector(permitted, self.vector_param(), self.model_param(), candidates, minimum)
+                )
+                weight = p("vector_weight", ranking.vector_weight, Float)
+                parts.append(
+                    f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM vec"
+                )
+        if compiled is not None and compiled.hits is not None:
+            ctes.append(_filtered(compiled.hits, candidates))
+            weight = p("filter_weight", ranking.filter_weight, Float)
+            parts.append(f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM flt")
         if not parts:
             return None
         union = "\n        UNION ALL ".join(parts)
@@ -325,7 +441,7 @@ LEFT JOIN LATERAL (
                 repository_id=row.repository_id,
                 repository_name=row.repository_name,
                 page=row.page,
-                excerpt=excerpt(row.text, query.text),
+                excerpt=excerpt(row.text, query.anchor),
                 score=float(row.score),
                 uploader_id=row.uploader_id,
                 uploader_username=row.uploader_username,

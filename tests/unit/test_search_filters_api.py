@@ -1,7 +1,7 @@
 """US-17 search filters and facets through the HTTP API (in-memory adapters, ADR-0017).
 
 Filters narrow a search inside the Principal's scope: they never widen it, and filtered-out
-documents count nowhere, not in hits, totals or facets (REQ-SRCH-6..8).
+documents count nowhere, not in hits, totals or facets (REQ-SRCH-7..9).
 """
 
 from datetime import timedelta
@@ -76,7 +76,7 @@ def _iso(document: Document) -> str:
     return document.uploaded_at.isoformat()
 
 
-# --- REQ-SRCH-6: filters ----------------------------------------------------------------------
+# --- REQ-SRCH-7: filters ----------------------------------------------------------------------
 
 
 def test_name_filter_is_a_case_insensitive_substring(api: Api) -> None:
@@ -167,7 +167,7 @@ def test_invalid_filters_are_rejected(api: Api, filters: dict[str, Any], status:
     assert api.search_index.calls == 0
 
 
-# --- REQ-SRCH-7: kinds of match ---------------------------------------------------------------
+# --- REQ-SRCH-8: kinds of match ---------------------------------------------------------------
 
 
 def test_exact_only_drops_documents_that_match_only_by_words(api: Api) -> None:
@@ -215,7 +215,7 @@ def test_min_similarity_only_raises_the_threshold(api: Api) -> None:
     assert api.search_index.last_filters.min_similarity_above(1.0) == 1.0
 
 
-# --- REQ-SRCH-8: uploader, upload time and facets ---------------------------------------------
+# --- REQ-SRCH-9: uploader, upload time and facets ---------------------------------------------
 
 
 def test_facets_count_the_filtered_hits_per_repository_and_uploader(api: Api) -> None:

@@ -4,7 +4,23 @@ import pytest
 
 from intellidoc_platform.bootstrap.config import ApiSettings
 from intellidoc_platform.domain.errors import InvalidValue
-from intellidoc_platform.domain.search import EXCERPT_MAX_CHARS, Ranking, excerpt, search_text
+from intellidoc_platform.domain.search import (
+    EXCERPT_MAX_CHARS,
+    FILTER_MAX_DEPTH,
+    FILTER_MAX_TERMS,
+    TERM_MAX_LENGTH,
+    AllOf,
+    AnyOf,
+    Filter,
+    Not,
+    Ranking,
+    SearchQuery,
+    Term,
+    excerpt,
+    positive_terms,
+    search_filter,
+    search_text,
+)
 
 
 def test_search_text_strips_and_accepts_1_to_500_characters() -> None:
@@ -115,3 +131,63 @@ def test_an_answer_threshold_below_the_search_minimum_is_rejected(
 
     with pytest.raises(ValueError, match="INTELLIDOC_ANSWER_MIN_SIMILARITY"):
         ApiSettings()  # type: ignore[call-arg]  # values come from the environment
+
+
+# --- Boolean filter ---------------------------------------------------------------------------
+
+
+def test_search_filter_strips_terms_and_keeps_the_structure() -> None:
+    raw = AllOf((AnyOf((Term(" Rechnung "), Term("Invoice"))), Not(Term("Entwurf\n"))))
+
+    assert search_filter(raw) == AllOf(
+        (AnyOf((Term("Rechnung"), Term("Invoice"))), Not(Term("Entwurf")))
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        Term("   "),
+        Term("x" * (TERM_MAX_LENGTH + 1)),
+        AllOf(()),
+        AnyOf((Term("a"), AnyOf(()))),
+        AnyOf(tuple(Term(str(n)) for n in range(FILTER_MAX_TERMS + 1))),
+    ],
+)
+def test_search_filter_rejects_empty_or_oversized_filters(invalid: Filter) -> None:
+    with pytest.raises(InvalidValue):
+        search_filter(invalid)
+
+
+def test_search_filter_limits_the_depth() -> None:
+    node: Filter = Term("a")
+    for _ in range(FILTER_MAX_DEPTH - 1):
+        node = Not(node)
+    assert search_filter(node) == node
+
+    with pytest.raises(InvalidValue):
+        search_filter(AllOf((node,)))
+
+
+def test_positive_terms_skip_negated_ones_and_duplicates() -> None:
+    node = AllOf(
+        (
+            AnyOf((Term("a"), Term("b"), Term("a"))),
+            Not(Term("c")),
+            Not(AnyOf((Term("d"), Not(Term("e"))))),
+        )
+    )
+
+    assert positive_terms(node) == ["a", "b", "e"]
+
+
+def test_search_query_needs_text_or_a_positive_filter_term() -> None:
+    with pytest.raises(ValueError, match="text or a filter"):
+        SearchQuery(None)
+    with pytest.raises(ValueError, match="text or a filter"):
+        SearchQuery(None, search_filter=Not(Term("Entwurf")))
+    with pytest.raises(ValueError, match="vector"):
+        SearchQuery(None, (1.0,), Term("a"))
+
+    assert SearchQuery("2024-117", search_filter=Not(Term("Entwurf"))).anchor == "2024-117"
+    assert SearchQuery(None, search_filter=AnyOf((Term("a b"), Term("c")))).anchor == "a b c"

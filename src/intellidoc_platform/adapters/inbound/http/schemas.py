@@ -1,10 +1,10 @@
 """Request and response bodies. Never include password hashes or token versions."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from intellidoc_platform.application.answers import AnswerResult
 from intellidoc_platform.application.contexts import (
@@ -24,13 +24,20 @@ from intellidoc_platform.domain.maps import map_excerpt
 from intellidoc_platform.domain.repositories import REPOSITORY_NAME_MAX_LENGTH, Member, Role
 from intellidoc_platform.domain.search import (
     FILTER_IDS_MAX,
+    FILTER_MAX_TERMS,
     NAME_FILTER_MAX_LENGTH,
     NO_FILTER,
     QUERY_MAX_LENGTH,
+    TERM_MAX_LENGTH,
+    AllOf,
+    AnyOf,
     FacetValue,
+    Filter,
     MatchKind,
+    Not,
     SearchFilter,
     SearchHit,
+    Term,
     name_filter,
 )
 from intellidoc_platform.domain.users import (
@@ -218,9 +225,65 @@ DEFAULT_SEARCH_PAGE_SIZE = 10
 MAX_SEARCH_PAGE_SIZE = 100
 
 
+class TermFilter(BaseModel):
+    """Documents with a chunk that contains the text as a phrase (stemmed or word for word)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["term"]
+    text: str = Field(min_length=1, max_length=TERM_MAX_LENGTH, examples=["2024-117"])
+
+    def to_domain(self) -> Filter:
+        return Term(self.text)
+
+
+class AndFilter(BaseModel):
+    """Documents for which every operand holds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["and"]
+    operands: "list[BooleanFilter]" = Field(min_length=1, max_length=FILTER_MAX_TERMS)
+
+    def to_domain(self) -> Filter:
+        return AllOf(tuple(operand.to_domain() for operand in self.operands))
+
+
+class OrFilter(BaseModel):
+    """Documents for which at least one operand holds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["or"]
+    operands: "list[BooleanFilter]" = Field(min_length=1, max_length=FILTER_MAX_TERMS)
+
+    def to_domain(self) -> Filter:
+        return AnyOf(tuple(operand.to_domain() for operand in self.operands))
+
+
+class NotFilter(BaseModel):
+    """Documents for which the operand does not hold."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["not"]
+    operand: "BooleanFilter"
+
+    def to_domain(self) -> Filter:
+        return Not(self.operand.to_domain())
+
+
+BooleanFilter = Annotated[
+    TermFilter | AndFilter | OrFilter | NotFilter, Field(discriminator="type")
+]
+
+for _model in (AndFilter, OrFilter, NotFilter):
+    _model.model_rebuild()
+
+
 class SearchFilters(BaseModel):
-    """Conditions that narrow a search or the passages of an answer; all must hold (REQ-SRCH-6,
-    REQ-SRCH-7). Filtered-out documents count nowhere: not in hits, totals or facets."""
+    """Conditions that narrow a search or the passages of an answer; all must hold (REQ-SRCH-7,
+    REQ-SRCH-8). Filtered-out documents count nowhere: not in hits, totals or facets."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -285,11 +348,42 @@ class SearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str = Field(
+    query: str | None = Field(
+        default=None,
         min_length=1,
         max_length=QUERY_MAX_LENGTH,
-        description="Free text or an exact term, e.g. a contract number (REQ-SRCH-1)",
+        description=(
+            "Free text or an exact term, e.g. a contract number (REQ-SRCH-1); ranks the hits. "
+            "May be left out if `filter` is given."
+        ),
         examples=["2024-117"],
+    )
+    filter: BooleanFilter | None = Field(
+        default=None,
+        description=(
+            "Only documents for which this boolean expression holds are hits. Blocks of type "
+            "`term`, `and`, `or` and `not`, nested up to 6 levels with at most 20 terms. A term "
+            "holds for a document if one of its passages contains it as a phrase; `and` holds "
+            "even if its terms are on different pages. Without `query`, the filter needs a term "
+            "that is not negated, and the hits are ranked by how many of its terms the best "
+            "passage contains."
+        ),
+        examples=[
+            {
+                "type": "and",
+                "operands": [
+                    {
+                        "type": "or",
+                        "operands": [
+                            {"type": "term", "text": "Rechnung"},
+                            {"type": "term", "text": "invoice"},
+                        ],
+                    },
+                    {"type": "term", "text": "2024-117"},
+                    {"type": "not", "operand": {"type": "term", "text": "Entwurf"}},
+                ],
+            }
+        ],
     )
     repository_ids: list[UUID] | None = Field(
         default=None,
@@ -306,6 +400,12 @@ class SearchRequest(BaseModel):
     limit: int = Field(
         default=DEFAULT_SEARCH_PAGE_SIZE, ge=1, le=MAX_SEARCH_PAGE_SIZE, description="Page size"
     )
+
+    @model_validator(mode="after")
+    def _query_or_filter(self) -> Self:
+        if self.query is None and self.filter is None:
+            raise ValueError("Give a query, a filter or both.")
+        return self
 
 
 class SearchHitResponse(BaseModel):
@@ -345,7 +445,7 @@ class FacetValueResponse(BaseModel):
 
 
 class FacetsResponse(BaseModel):
-    """Hits of the whole filtered result list per value, most hits first (REQ-SRCH-8)."""
+    """Hits of the whole filtered result list per value, most hits first (REQ-SRCH-9)."""
 
     repositories: list[FacetValueResponse]
     uploaders: list[FacetValueResponse]
@@ -360,7 +460,7 @@ class SearchResponse(BaseModel):
         description=(
             "false if semantic matching was asked for but the query could not be embedded: the "
             "hits then come from keyword and exact-term matching only and can miss paraphrases "
-            "(ADR-0009)"
+            "(ADR-0009); also false for a search by filter only"
         )
     )
     facets: FacetsResponse

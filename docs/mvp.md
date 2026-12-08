@@ -52,7 +52,7 @@ The web client ([ADR-0013](adr/0013-build-web-client-with-react-typescript-and-v
 | German and English, incl. cross-language search | REQ-SRCH-5 |
 | Worker restart robustness | NFR-7 |
 | External answer provider, enabled system-wide by a Global Admin | REQ-ANS-5 (US-16) |
-| Search filters (name, uploader, upload time, documents, kind of match) and facets | REQ-SRCH-6…8 (US-17) |
+| Search filters (name, uploader, upload time, documents, kind of match) and facets | REQ-SRCH-7…9 (US-17) |
 | Saved contexts and questions about a context | REQ-CTX-1…4 (US-18) |
 | Passage map with a question placed in it | REQ-MAP-1…3 (US-19) |
 

@@ -14,7 +14,7 @@ How are filters applied, how is a context stored, and how is a question about a 
 
 ## Decision Drivers
 
-* Filters narrow hits, hit counts, excerpts and facets, never widen them (REQ-SRCH-6, REQ-ACL-5).
+* Filters narrow hits, hit counts, excerpts and facets, never widen them (REQ-SRCH-7, REQ-ACL-5).
 * A context never grants access: a document the owner can no longer read drops out of reading and answering at once, and comes back if access is restored (REQ-CTX-3, REQ-ACL-6).
 * One retrieval path for search, answers and answers about a context (REQ-ANS-3, REQ-CTX-4).
 * No answer without a relevant passage, also in a context (REQ-ANS-4).
