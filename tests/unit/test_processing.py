@@ -362,6 +362,30 @@ def test_a_dead_lettered_job_leaves_a_processing_document_alone(pipeline: Pipeli
     assert pipeline.document(document_id).processing_status is ProcessingStatus.INDEXED
 
 
+def test_a_dead_lettered_job_leaves_an_inactive_document_alone(pipeline: Pipeline) -> None:
+    """REQ-DOC-7, ADR-0007: the status of an inactive document is frozen."""
+    document_id = pipeline.upload()
+    pipeline.deactivate(document_id)
+
+    assert not pipeline.processor.fail_undelivered(pipeline.deliver())
+    assert pipeline.document(document_id).processing_status is ProcessingStatus.PENDING
+
+
+def test_a_dead_lettered_job_leaves_a_document_of_an_inactive_repository_alone(
+    pipeline: Pipeline,
+) -> None:
+    document_id = pipeline.upload()
+    with pipeline.store.unit_of_work() as uow:
+        repository = uow.repositories.get(pipeline.repository.id)
+        assert repository is not None
+        repository.active = False
+        uow.repositories.update(repository)
+        uow.commit()
+
+    assert not pipeline.processor.fail_undelivered(pipeline.deliver())
+    assert pipeline.document(document_id).processing_status is ProcessingStatus.PENDING
+
+
 @pytest.mark.parametrize(
     ("error", "after_converted", "step", "message"),
     [

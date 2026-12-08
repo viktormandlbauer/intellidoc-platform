@@ -181,7 +181,7 @@ class Document:
     def fail_undelivered(self, enqueue_generation: int) -> bool:
         """``pending → failed`` with step ``deliver`` for a dead-lettered job (ADR-0007).
 
-        Only if the document is still ``pending`` and the job's generation is current.
+        Only if the document is active, still ``pending`` and the job's generation is current.
         """
         if not (
             self.active

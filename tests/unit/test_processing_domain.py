@@ -119,6 +119,15 @@ def test_dead_lettered_job_fails_a_pending_document_of_its_generation_only() -> 
     assert doc.processing_step == ProcessingStep.DELIVER
 
 
+def test_dead_lettered_job_leaves_an_inactive_document_alone() -> None:
+    doc = document()
+    doc.active = False
+
+    assert not doc.fail_undelivered(1)
+    assert doc.processing_status is S.PENDING
+    assert doc.processing_step is None
+
+
 def test_recover_requeues_with_the_next_generation_until_the_maximum() -> None:
     doc = document()
     doc.claim(1, NOW)

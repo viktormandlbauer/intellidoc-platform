@@ -124,7 +124,7 @@ C4Component
     Component(chunker, "Chunker", "Docling in the same child process", "Chunks with page reference and headings")
     Component(indexer, "Indexer", "Python, SQL", "One transaction: lock doc, check active and attempt, replace chunks, set indexed")
     Component(sweep, "Recovery sweep", "Python, SQL", "Startup and periodic: expired lease → pending with next generation, or failed after repeated interruptions")
-    Component(dlq, "Dead-letter consumer", "AMQP client", "Undeliverable job of the current generation → failed, step deliver")
+    Component(dlq, "Dead-letter consumer", "AMQP client", "Undeliverable job of the current generation, active document → failed, step deliver")
   }
   Container(embed, "Embedding service", "HTTP", "")
   ContainerDb(pg, "PostgreSQL", "pgvector", "")
@@ -187,6 +187,7 @@ C4Component
 ### 4.3 Runtime flows
 
 The [sequence diagrams](../diagrams/sequence.md) show the order of calls for sign-in, authenticated requests, upload, outbox relay, processing, recovery, search, generated answers, download and document deactivation.
+The [state diagram](../diagrams/state.md) shows how these flows change a document's processing status.
 
 ## 5. How the key requirements are met
 

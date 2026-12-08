@@ -222,8 +222,9 @@ class DocumentProcessor:
         return ProcessingOutcome.INDEXED
 
     def fail_undelivered(self, job: ProcessingJob) -> bool:
-        """Fail the document of a dead-lettered job with step ``deliver`` if it is still
-        ``pending`` and the job's generation is current (ADR-0007); return whether it did.
+        """Fail the document of a dead-lettered job with step ``deliver`` if it and its
+        repository are active, it is still ``pending`` and the job's generation is current
+        (ADR-0007); return whether it did.
         """
         with self._unit_of_work() as uow:
             document = _lock(uow, job.document_id)
