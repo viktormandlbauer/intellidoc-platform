@@ -21,6 +21,7 @@ from intellidoc_platform.adapters.outbound.memory.answers import (
 )
 from intellidoc_platform.adapters.outbound.memory.clock import ManualClock
 from intellidoc_platform.adapters.outbound.memory.health import InMemoryHealthProbe
+from intellidoc_platform.adapters.outbound.memory.layout import InMemoryLayout
 from intellidoc_platform.adapters.outbound.memory.metadata import (
     InMemoryStore,
     InMemoryTransactionStatus,
@@ -31,7 +32,9 @@ from intellidoc_platform.adapters.outbound.memory.search import InMemorySearchIn
 from intellidoc_platform.adapters.outbound.pdf.pdfium_validator import PdfiumValidator
 from intellidoc_platform.application.answers import AnswerLimits, QuestionAnswering
 from intellidoc_platform.application.auth import Login
+from intellidoc_platform.application.contexts import ContextManagement
 from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.maps import MapThresholds, PassageMapping
 from intellidoc_platform.application.ports import UnitOfWork
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
@@ -99,6 +102,7 @@ class Api:
     search_index: InMemorySearchIndex
     embedder: HashingEmbedder
     search_metadata: SwitchableUnitOfWork
+    layout: InMemoryLayout
     answer_model: RecordingAnswerModel
     system_settings: InMemorySystemSettings
     upload_dir: Path
@@ -138,6 +142,9 @@ class Api:
             headers=self.headers(username),
         )
 
+
+# Passages in one map in tests, small enough to test the cap (REQ-MAP-2).
+MAP_MAX_PASSAGES = 5
 
 # Base state of requirements.md §3.2.
 BASE_USERS = ["admin", "alice", "bob", "carol", "dave", "erin"]
@@ -180,6 +187,7 @@ def api(tmp_path: Path) -> Iterator[Api]:
     search_index = InMemorySearchIndex(store, embedding_model=embedder.model)
     search_metadata = SwitchableUnitOfWork(store)
     search = DocumentSearch(search_metadata, search_index, embedder)
+    layout = InMemoryLayout()
     answer_model = RecordingAnswerModel()
     system_settings = InMemorySystemSettings()
     upload_dir = tmp_path / "uploads"
@@ -189,6 +197,12 @@ def api(tmp_path: Path) -> Iterator[Api]:
         lifetime=timedelta(minutes=60),
         clock=clock,
         unit_of_work=store.unit_of_work,
+    )
+    answers = QuestionAnswering(
+        search,
+        system_settings,
+        {AnswerProvider.LOCAL: answer_model},
+        AnswerLimits(concurrency=ANSWER_CONCURRENCY),
     )
     services = ApiServices(
         authenticator=tokens,
@@ -206,11 +220,15 @@ def api(tmp_path: Path) -> Iterator[Api]:
             max_upload_bytes=MAX_UPLOAD_BYTES,
         ),
         search=search,
-        answers=QuestionAnswering(
-            search,
-            system_settings,
-            {AnswerProvider.LOCAL: answer_model},
-            AnswerLimits(concurrency=ANSWER_CONCURRENCY),
+        answers=answers,
+        contexts=ContextManagement(store.unit_of_work, clock, answers),
+        maps=PassageMapping(
+            search_metadata,
+            search_index,
+            embedder,
+            layout,
+            MapThresholds(search=0.5, answer=0.55),
+            max_passages=MAP_MAX_PASSAGES,
         ),
         upload_temp_dir=str(upload_dir),
     )
@@ -260,6 +278,7 @@ def api(tmp_path: Path) -> Iterator[Api]:
             search_index=search_index,
             embedder=embedder,
             search_metadata=search_metadata,
+            layout=layout,
             answer_model=answer_model,
             system_settings=system_settings,
             upload_dir=upload_dir,

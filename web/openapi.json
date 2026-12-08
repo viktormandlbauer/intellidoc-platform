@@ -1801,7 +1801,7 @@
           "search"
         ],
         "summary": "Search documents (Reader)",
-        "description": "Hybrid keyword, exact-term and semantic search (REQ-SRCH-1..4).\n\nSearches only active, indexed documents in active repositories in which the Principal\ncurrently holds a role (Global Admin: all active repositories), read on every request\n(REQ-ACL-5, REQ-ACL-6). Returns one hit per document with the page and an excerpt of its best\npassage, ordered by relevance. A listed repository without a role returns 404; if the\nrepositories cannot be read, 503 and nothing is searched. If the embedding service does not\nanswer in time, the search runs on keywords and exact terms only and `semantic` is false.\n\n`filter` narrows the hits with a boolean expression of terms, built from nested `and`, `or`\nand `not` blocks; it is evaluated per document. With a filter the query may be left out.\n\nThe query is sent in the body, not in the URL, so it does not end up in access logs.",
+        "description": "Hybrid keyword, exact-term and semantic search (REQ-SRCH-1..4).\n\nSearches only active, indexed documents in active repositories in which the Principal\ncurrently holds a role (Global Admin: all active repositories), read on every request\n(REQ-ACL-5, REQ-ACL-6). Returns one hit per document with the page and an excerpt of its best\npassage, ordered by relevance, and the number of hits per repository and per uploader\n(facets). `filters` narrows hits, total and facets by document, uploader, name, upload time\nand kind of match (REQ-SRCH-7..9). A listed repository without a role returns 404; if the\nrepositories cannot be read, 503 and nothing is searched. If the embedding service does not\nanswer in time, the search runs on keywords and exact terms only and `semantic` is false.\n\n`filter` narrows the hits with a boolean expression of terms (REQ-SRCH-6), built from nested\n`and`, `or` and `not` blocks; it is evaluated per document. With a filter the query may be\nleft out. Both kinds of filter can be combined; a hit must satisfy both.\n\nThe query is sent in the body, not in the URL, so it does not end up in access logs.",
         "operationId": "search_api_v1_search_post",
         "requestBody": {
           "content": {
@@ -1888,7 +1888,7 @@
           "answers"
         ],
         "summary": "Ask a question (Reader)",
-        "description": "A generated answer with a source (document, repository, page) for every passage it is\nbased on (REQ-ANS-1, REQ-ANS-2).\n\nThe passages come from the same permission-filtered search as `/search`: only active, indexed\ndocuments in active repositories in which the Principal currently holds a role (Global Admin:\nall active repositories), read on every request (REQ-ANS-3). A passage is used only if it\ncontains the question's exact terms or is semantically close enough to it. Without such a\npassage, or without any repository to search, the response says that no answer is available\n(`answered` false) and no answer is generated (REQ-ANS-4). A listed repository without a role\nreturns 404.\n\n503 if the answer provider cannot be determined, the answer model is unavailable or does not\nanswer in time, or too many answers are being generated at once. Generating an answer can\ntake up to a minute with the local model on CPU.",
+        "description": "A generated answer with a source (document, repository, page) for every passage it is\nbased on (REQ-ANS-1, REQ-ANS-2).\n\nThe passages come from the same permission-filtered search as `/search`: only active, indexed\ndocuments in active repositories in which the Principal currently holds a role (Global Admin:\nall active repositories), read on every request (REQ-ANS-3). A passage is used only if it\ncontains the question's exact terms or is semantically close enough to it. Without such a\npassage, or without any repository to search, the response says that no answer is available\n(`answered` false) and no answer is generated (REQ-ANS-4). A listed repository without a role\nreturns 404. `filters` narrows the passages as in `/search`.\n\n503 if the answer provider cannot be determined, the answer model is unavailable or does not\nanswer in time, or too many answers are being generated at once. Generating an answer can\ntake up to a minute with the local model on CPU.",
         "operationId": "answer_api_v1_answers_post",
         "requestBody": {
           "content": {
@@ -1907,6 +1907,784 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnswerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contexts": {
+      "post": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Create a context",
+        "description": "A new context of the caller, visible only to them (REQ-CTX-1), optionally with documents\nfrom any of their repositories (REQ-CTX-2). 404 if the caller cannot read one of the\ndocuments; nothing is created then. 409 for more than 100 documents.",
+        "operationId": "create_context_api_v1_contexts_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "List the caller's contexts",
+        "description": "The caller's own contexts, most recently changed first (REQ-CTX-1).",
+        "operationId": "list_contexts_api_v1_contexts_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Number of items to skip",
+              "default": 0,
+              "title": "Offset"
+            },
+            "description": "Number of items to skip"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "description": "Page size",
+              "default": 50,
+              "title": "Limit"
+            },
+            "description": "Page size"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}": {
+      "get": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Read a context",
+        "description": "The context with the selected documents the caller may read now, and the number of\nthose they may not (REQ-CTX-3). 404 for a context of another user, also for Global Admins.",
+        "operationId": "read_context_api_v1_contexts__context_id__get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Rename a context",
+        "operationId": "rename_context_api_v1_contexts__context_id__patch",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Delete a context",
+        "description": "Deletes the context and its selection; the documents are not affected (REQ-CTX-1).",
+        "operationId": "delete_context_api_v1_contexts__context_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}/documents/{document_id}": {
+      "put": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Add a document to a context",
+        "description": "Selects a document the caller may read, from any of their repositories; selecting it\nagain changes nothing (REQ-CTX-2). 404 if the caller cannot read the document, 409 if the\ncontext holds 100 documents already.",
+        "operationId": "add_context_document_api_v1_contexts__context_id__documents__document_id__put",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Remove a document from a context",
+        "description": "Removes the document from the selection; removing one that is not selected changes\nnothing. Returns the context.",
+        "operationId": "remove_context_document_api_v1_contexts__context_id__documents__document_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contexts/{context_id}/answers": {
+      "post": {
+        "tags": [
+          "contexts"
+        ],
+        "summary": "Ask a question about a context",
+        "description": "A generated answer from the context's documents only, with a source for every passage\n(REQ-CTX-4). Retrieval, relevance rule and limits are those of `/answers`: only passages of\nselected documents the caller may currently search are used, and without a relevant one no\nanswer is available (`answered` false). 503 as for `/answers`.",
+        "operationId": "ask_context_api_v1_contexts__context_id__answers_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "context_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Context Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/map": {
+      "post": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Map passages and place a question (Reader)",
+        "description": "Passages laid out in two dimensions by meaning, with a question placed among them\n(REQ-MAP-1..3, ADR-0018).\n\nContains the embedded passages of active, indexed documents in active repositories in which\nthe Principal currently holds a role (Global Admin: all active repositories), read on every\nrequest (REQ-ACL-5, REQ-ACL-6): at most 2,000, those of the most recently uploaded documents.\nPositions stay the same while these passages do. With `question`, the response places it in\nthe map and lists its 10 most similar passages with their cosine similarity. Distances in\nthe map are not to scale; the similarities are those of the full embeddings. A listed\nrepository without a role returns 404; if the repositories cannot be read, 503. If the\nquestion cannot be embedded, the map comes without it and `semantic` is false.\n\nThe question is sent in the body, not in the URL, so it does not end up in access logs.",
+        "operationId": "passage_map_api_v1_map_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapResponse"
                 }
               }
             }
@@ -2048,6 +2826,17 @@
             ],
             "title": "Repository Ids",
             "description": "Answer only from these repositories; 404 if the Principal has no role in one of them. Left out: all repositories the Principal may search."
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchFilters"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Narrow the passages like a search (US-17); a minimum similarity can only make the relevance rule stricter"
           }
         },
         "additionalProperties": false,
@@ -2179,6 +2968,243 @@
           "password"
         ],
         "title": "Body_login_api_v1_auth_token_post"
+      },
+      "ContextCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "1 to 100 characters; surrounding whitespace is removed",
+            "examples": [
+              "Rahmenverträge 2024"
+            ]
+          },
+          "document_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Document Ids",
+            "description": "Documents to select; 404 if the caller cannot read one of them"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ContextCreate"
+      },
+      "ContextDocumentResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "repository_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Repository Id"
+          },
+          "repository_name": {
+            "type": "string",
+            "title": "Repository Name"
+          },
+          "uploader": {
+            "$ref": "#/components/schemas/UploaderResponse"
+          },
+          "uploaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Uploaded At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProcessingStatus",
+            "description": "Only `indexed` documents contribute passages to answers"
+          },
+          "added_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Added At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "repository_id",
+          "repository_name",
+          "uploader",
+          "uploaded_at",
+          "status",
+          "added_at"
+        ],
+        "title": "ContextDocumentResponse"
+      },
+      "ContextListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ContextSummaryResponse"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Number of the caller's contexts in all pages"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "title": "ContextListResponse"
+      },
+      "ContextQuestion": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question",
+            "description": "The question in natural language (REQ-CTX-4)",
+            "examples": [
+              "Welche Kündigungsfristen gelten?"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "ContextQuestion",
+        "description": "A question about the documents of a context."
+      },
+      "ContextResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/ContextDocumentResponse"
+            },
+            "type": "array",
+            "title": "Documents",
+            "description": "Selected documents the caller may read now, in the order they were added"
+          },
+          "unavailable_count": {
+            "type": "integer",
+            "title": "Unavailable Count",
+            "description": "Selected documents the caller may not read now (role revoked, document or repository deactivated); they are neither listed nor used (REQ-CTX-3)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "updated_at",
+          "documents",
+          "unavailable_count"
+        ],
+        "title": "ContextResponse"
+      },
+      "ContextSummaryResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "document_count": {
+            "type": "integer",
+            "title": "Document Count",
+            "description": "Selected documents, including unavailable ones"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "updated_at",
+          "document_count"
+        ],
+        "title": "ContextSummaryResponse"
+      },
+      "ContextUpdate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "1 to 100 characters; surrounding whitespace is removed",
+            "examples": [
+              "Rahmenverträge 2024"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ContextUpdate"
       },
       "DocumentListResponse": {
         "properties": {
@@ -2332,6 +3358,56 @@
         "title": "ErrorResponse",
         "description": "Body of every error response."
       },
+      "FacetValueResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "description": "Number of hits with this value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "count"
+        ],
+        "title": "FacetValueResponse"
+      },
+      "FacetsResponse": {
+        "properties": {
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/FacetValueResponse"
+            },
+            "type": "array",
+            "title": "Repositories"
+          },
+          "uploaders": {
+            "items": {
+              "$ref": "#/components/schemas/FacetValueResponse"
+            },
+            "type": "array",
+            "title": "Uploaders"
+          }
+        },
+        "type": "object",
+        "required": [
+          "repositories",
+          "uploaders"
+        ],
+        "title": "FacetsResponse",
+        "description": "Hits of the whole filtered result list per value, most hits first (REQ-SRCH-9)."
+      },
       "HealthResponse": {
         "properties": {
           "status": {
@@ -2343,6 +3419,237 @@
         },
         "type": "object",
         "title": "HealthResponse"
+      },
+      "MapNeighbourResponse": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Position of the passage in `items`"
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity",
+            "description": "Cosine similarity of the full embeddings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "similarity"
+        ],
+        "title": "MapNeighbourResponse"
+      },
+      "MapPassageResponse": {
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Chunk Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "document_name": {
+            "type": "string",
+            "title": "Document Name"
+          },
+          "repository_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Repository Id"
+          },
+          "repository_name": {
+            "type": "string",
+            "title": "Repository Name"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "language": {
+            "$ref": "#/components/schemas/TextSearchConfig",
+            "description": "Detected language; simple if unknown"
+          },
+          "excerpt": {
+            "type": "string",
+            "title": "Excerpt",
+            "description": "The start of the passage"
+          },
+          "x": {
+            "type": "number",
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "title": "Y"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chunk_id",
+          "document_id",
+          "document_name",
+          "repository_id",
+          "repository_name",
+          "page",
+          "language",
+          "excerpt",
+          "x",
+          "y"
+        ],
+        "title": "MapPassageResponse"
+      },
+      "MapQuestionResponse": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "x": {
+            "type": "number",
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "title": "Y"
+          },
+          "nearest": {
+            "items": {
+              "$ref": "#/components/schemas/MapNeighbourResponse"
+            },
+            "type": "array",
+            "title": "Nearest",
+            "description": "Most similar passages first"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "x",
+          "y",
+          "nearest"
+        ],
+        "title": "MapQuestionResponse"
+      },
+      "MapRequest": {
+        "properties": {
+          "repository_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repository Ids",
+            "description": "Restrict the map to these repositories; 404 if the Principal has no role in one of them. Left out: all repositories the Principal may search."
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question",
+            "description": "Place this question in the map, with its most similar passages (REQ-MAP-3)",
+            "examples": [
+              "Wann muss die Rechnung bezahlt werden?"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MapRequest",
+        "description": "The passage map of all repositories the Principal may search, or of the listed ones."
+      },
+      "MapResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MapPassageResponse"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "The passages, newest documents first (REQ-MAP-1, REQ-MAP-2)"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Embedded passages in scope; more than `items` if capped"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapQuestionResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The question placed in the map; null without a question or if `semantic` is false"
+          },
+          "semantic": {
+            "type": "boolean",
+            "title": "Semantic",
+            "description": "false if the question could not be embedded"
+          },
+          "thresholds": {
+            "$ref": "#/components/schemas/MapThresholdsResponse"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "question",
+          "semantic",
+          "thresholds"
+        ],
+        "title": "MapResponse"
+      },
+      "MapThresholdsResponse": {
+        "properties": {
+          "search": {
+            "type": "number",
+            "title": "Search",
+            "description": "Minimum similarity of a semantic search match"
+          },
+          "answer": {
+            "type": "number",
+            "title": "Answer",
+            "description": "Minimum similarity of a passage used for an answer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "search",
+          "answer"
+        ],
+        "title": "MapThresholdsResponse"
+      },
+      "MatchKind": {
+        "type": "string",
+        "enum": [
+          "keyword",
+          "exact",
+          "semantic"
+        ],
+        "title": "MatchKind",
+        "description": "The sub-queries of the hybrid search (ADR-0009) a search may run (REQ-SRCH-8)."
       },
       "MemberListResponse": {
         "properties": {
@@ -2629,6 +3936,113 @@
         "title": "Role",
         "description": "A repository role. Roles are hierarchical: Reader ⊂ Contributor ⊂ Repo Admin."
       },
+      "SearchFilters": {
+        "properties": {
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids",
+            "description": "Only these documents; one the caller cannot search matches nothing"
+          },
+          "uploader_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploader Ids",
+            "description": "Only documents uploaded by these users"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "Only documents whose name contains this text, case-insensitively",
+            "examples": [
+              "Rahmenvertrag"
+            ]
+          },
+          "uploaded_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded From",
+            "description": "Only documents uploaded at or after this time"
+          },
+          "uploaded_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded Before",
+            "description": "Only documents uploaded before this time"
+          },
+          "match": {
+            "items": {
+              "$ref": "#/components/schemas/MatchKind"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Match",
+            "description": "Kinds of match to run: `keyword` (full text), `exact` (exact term or phrase), `semantic` (meaning). Default: all"
+          },
+          "min_similarity": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Similarity",
+            "description": "Minimum cosine similarity of a semantic match; applies only if it is above the configured minimum"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SearchFilters",
+        "description": "Conditions that narrow a search or the passages of an answer; all must hold (REQ-SRCH-7,\nREQ-SRCH-8). Filtered-out documents count nowhere: not in hits, totals or facets."
+      },
       "SearchHitResponse": {
         "properties": {
           "document_id": {
@@ -2663,6 +4077,14 @@
             "type": "number",
             "title": "Score",
             "description": "Relevance; hits are ordered by it, descending"
+          },
+          "uploader": {
+            "$ref": "#/components/schemas/UploaderResponse"
+          },
+          "uploaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Uploaded At"
           }
         },
         "type": "object",
@@ -2673,7 +4095,9 @@
           "repository_name",
           "page",
           "excerpt",
-          "score"
+          "score",
+          "uploader",
+          "uploaded_at"
         ],
         "title": "SearchHitResponse"
       },
@@ -2778,6 +4202,17 @@
             "title": "Repository Ids",
             "description": "Restrict the search to these repositories; 404 if the Principal has no role in one of them. Left out: all repositories the Principal may search."
           },
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchFilters"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Narrow the search further (US-17)"
+          },
           "offset": {
             "type": "integer",
             "minimum": 0.0,
@@ -2825,7 +4260,10 @@
           "semantic": {
             "type": "boolean",
             "title": "Semantic",
-            "description": "false if the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009); also false for a search by filter only"
+            "description": "false if semantic matching was asked for but the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009); also false for a search by filter only"
+          },
+          "facets": {
+            "$ref": "#/components/schemas/FacetsResponse"
           }
         },
         "type": "object",
@@ -2834,7 +4272,8 @@
           "total",
           "offset",
           "limit",
-          "semantic"
+          "semantic",
+          "facets"
         ],
         "title": "SearchResponse"
       },
@@ -2863,6 +4302,16 @@
         ],
         "title": "TermFilter",
         "description": "Documents with a chunk that contains the text as a phrase (stemmed or word for word)."
+      },
+      "TextSearchConfig": {
+        "type": "string",
+        "enum": [
+          "german",
+          "english",
+          "simple"
+        ],
+        "title": "TextSearchConfig",
+        "description": "The PostgreSQL text-search configuration of a document's chunks (ADR-0009)."
       },
       "TokenResponse": {
         "properties": {

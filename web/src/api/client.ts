@@ -11,6 +11,13 @@ export type ProcessingStatus = Schemas['ProcessingStatus']
 export type SearchHit = Schemas['SearchHitResponse']
 export type AnswerResponse = Schemas['AnswerResponse']
 export type AnswerSource = Schemas['AnswerSourceResponse']
+export type SearchResponse = Schemas['SearchResponse']
+export type SearchFilters = Schemas['SearchFilters']
+export type MatchKind = Schemas['MatchKind']
+export type Facets = Schemas['FacetsResponse']
+export type Context = Schemas['ContextResponse']
+export type ContextSummary = Schemas['ContextSummaryResponse']
+export type ContextDocument = Schemas['ContextDocumentResponse']
 
 const TOKEN_KEY = 'intellidoc.token'
 
@@ -105,3 +112,6 @@ export async function fetchDocumentContent(documentId: string): Promise<Blob> {
   })
   return unwrap(result)
 }
+export type PassageMap = Schemas['MapResponse']
+export type MapPassage = Schemas['MapPassageResponse']
+export type MapQuestion = Schemas['MapQuestionResponse']

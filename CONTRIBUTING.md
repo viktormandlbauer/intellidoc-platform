@@ -71,8 +71,10 @@ web/
   openapi.json     copy of the API's OpenAPI specification (scripts/export_openapi.py)
   src/api/         schema.d.ts generated from openapi.json, the fetch client (bearer token, 401 handling), shared queries
   src/auth/        login state and the role checks that decide which controls are shown
-  src/pages/       one component per route: search and answers, repositories, documents, PDF viewer, users
-  src/components/  layout and the panels of a repository (documents and upload, members, settings)
+  src/pages/       one component per route: search and answers, passage map, repositories, documents, PDF viewer, users
+  src/search/      filter state of the search and the context mutations of the search-and-ask pipeline
+  src/map/         geometry, thresholds and colours of the passage map
+  src/components/  layout, the panels of a repository (documents and upload, members, settings), search filters, context and answers, the passage map chart
 ```
 
 Test corpus PDFs are not committed while their source is still open; `evaluation/` holds a manifest and a script that downloads them.

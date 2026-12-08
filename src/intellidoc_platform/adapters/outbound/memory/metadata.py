@@ -18,6 +18,7 @@ from intellidoc_platform.application.ports import (
     CommitOutcomeUnknown,
     TransactionOutcome,
 )
+from intellidoc_platform.domain.contexts import Context, SelectedDocument
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -57,7 +58,10 @@ class InMemoryStore:
         self.documents: dict[UUID, Document] = {}
         self.outbox: dict[tuple[UUID, int], OutboxJob] = {}
         self.chunks: dict[UUID, list[Chunk]] = {}
+        self.contexts: dict[UUID, Context] = {}
+        self.context_documents: dict[tuple[UUID, UUID], datetime] = {}
         self.commit_lock = threading.Lock()
+        self.context_lock = threading.Lock()
         self.global_admin_lock = threading.Lock()
         self.repository_lock = threading.Lock()
         self.document_locks: dict[UUID, threading.Lock] = {}
@@ -91,8 +95,12 @@ class _Changes:
         self.documents: dict[UUID, Document] = {}
         self.outbox: dict[tuple[UUID, int], OutboxJob | object] = {}
         self.chunks: dict[UUID, list[Chunk]] = {}
+        self.contexts: dict[UUID, Context | object] = {}
+        self.context_documents: dict[tuple[UUID, UUID], datetime | object] = {}
 
     def clear(self) -> None:
+        self.contexts.clear()
+        self.context_documents.clear()
         self.users.clear()
         self.repositories.clear()
         self.memberships.clear()
@@ -145,6 +153,16 @@ class _Tables:
             else:
                 outbox.pop(key, None)
         return outbox
+
+    def contexts(self) -> dict[UUID, Context]:
+        with self._store.commit_lock:
+            contexts = dict(self._store.contexts)
+        return _overlay(contexts, self._changes.contexts, Context)
+
+    def context_documents(self) -> dict[tuple[UUID, UUID], datetime]:
+        with self._store.commit_lock:
+            rows = dict(self._store.context_documents)
+        return _overlay(rows, self._changes.context_documents, datetime)
 
     def chunks(self, document_id: UUID) -> list[Chunk]:
         if document_id in self._changes.chunks:
@@ -453,6 +471,106 @@ class InMemoryChunkRepository:
         return self._tables.chunks(document_id)
 
 
+class InMemoryContextRepository:
+    def __init__(self, store: InMemoryStore, tables: _Tables, changes: _Changes) -> None:
+        self._store = store
+        self._tables = tables
+        self._changes = changes
+        self.holds_lock = False
+
+    def get(self, context_id: UUID, *, for_update: bool = False) -> Context | None:
+        if for_update and not self.holds_lock:
+            # One lock for all contexts, like the repository lock.
+            self._store.context_lock.acquire()
+            self.holds_lock = True
+        return self._tables.contexts().get(context_id)
+
+    def add(self, context: Context) -> None:
+        if context.id in self._tables.contexts():
+            raise ValueError("duplicate context ID")
+        if context.owner_id not in self._tables.users():
+            raise ValueError("unknown owner")
+        self._changes.contexts[context.id] = context
+
+    def update(self, context: Context) -> None:
+        self._changes.contexts[context.id] = context
+
+    def delete(self, context_id: UUID) -> None:
+        self._changes.contexts[context_id] = _DELETED
+        for key in self._tables.context_documents():
+            if key[0] == context_id:
+                self._changes.context_documents[key] = _DELETED
+
+    def list_for_owner(self, owner_id: UUID, *, offset: int, limit: int) -> list[Context]:
+        return self._owned(owner_id)[offset : offset + limit]
+
+    def count_for_owner(self, owner_id: UUID) -> int:
+        return len(self._owned(owner_id))
+
+    def count_documents(self, context_ids: Collection[UUID]) -> dict[UUID, int]:
+        counts = dict.fromkeys(context_ids, 0)
+        for context_id, _ in self._tables.context_documents():
+            if context_id in counts:
+                counts[context_id] += 1
+        return counts
+
+    def list_documents(self, context_id: UUID) -> list[SelectedDocument]:
+        documents = self._tables.documents()
+        repositories = self._tables.repositories()
+        rows = sorted(
+            (
+                (added_at, document_id)
+                for (selected_in, document_id), added_at in self._tables.context_documents().items()
+                if selected_in == context_id
+            ),
+            key=lambda row: (row[0], str(row[1])),
+        )
+        return [
+            SelectedDocument(
+                document=replace(documents[document_id]),
+                repository=replace(repositories[documents[document_id].repository_id]),
+                added_at=added_at,
+            )
+            for added_at, document_id in rows
+        ]
+
+    def add_document(self, context_id: UUID, document_id: UUID, added_at: datetime) -> None:
+        if context_id not in self._tables.contexts():
+            raise ValueError("unknown context")
+        if document_id not in self._tables.documents():
+            raise ValueError("unknown document")
+        if (context_id, document_id) not in self._tables.context_documents():
+            self._changes.context_documents[(context_id, document_id)] = added_at
+
+    def remove_document(self, context_id: UUID, document_id: UUID) -> None:
+        if (context_id, document_id) in self._tables.context_documents():
+            self._changes.context_documents[(context_id, document_id)] = _DELETED
+
+    def release_lock(self) -> None:
+        if self.holds_lock:
+            self.holds_lock = False
+            self._store.context_lock.release()
+
+    def _owned(self, owner_id: UUID) -> list[Context]:
+        owned = [c for c in self._tables.contexts().values() if c.owner_id == owner_id]
+        # Most recently changed first, then by ID, like the PostgreSQL adapter.
+        owned.sort(key=lambda c: str(c.id))
+        owned.sort(key=lambda c: c.updated_at, reverse=True)
+        return owned
+
+
+def _overlay[K, V](
+    committed: dict[K, V], changes: dict[K, V | object], kind: type[V]
+) -> dict[K, V]:
+    """Committed rows with pending writes applied; a value that is not a ``kind`` deletes."""
+    for key, value in changes.items():
+        if isinstance(value, kind):
+            committed[key] = value
+        else:
+            committed.pop(key, None)
+    return committed
+
+
 def _ensure_username_free(user: User, users: dict[UUID, User]) -> None:
     if any(u.username == user.username and u.id != user.id for u in users.values()):
         raise UsernameTaken()
@@ -481,6 +599,7 @@ class InMemoryUnitOfWork:
         self._documents = InMemoryDocumentRepository(store, tables, self._changes)
         self._outbox = InMemoryOutboxRepository(store, tables, self._changes)
         self._chunks = InMemoryChunkRepository(store, tables, self._changes)
+        self._contexts = InMemoryContextRepository(store, tables, self._changes)
         self._transaction_id: str | None = None
 
     @property
@@ -506,6 +625,10 @@ class InMemoryUnitOfWork:
     @property
     def chunks(self) -> InMemoryChunkRepository:
         return self._chunks
+
+    @property
+    def contexts(self) -> InMemoryContextRepository:
+        return self._contexts
 
     def __enter__(self) -> Self:
         return self
@@ -576,6 +699,10 @@ class InMemoryUnitOfWork:
                     outbox.pop(job_key, None)
             self._store.outbox = outbox
             self._store.chunks = {**self._store.chunks, **changes.chunks}
+            self._store.contexts = _overlay(dict(self._store.contexts), changes.contexts, Context)
+            self._store.context_documents = _overlay(
+                dict(self._store.context_documents), changes.context_documents, datetime
+            )
 
     def _end(self, outcome: TransactionOutcome) -> None:
         """Discard pending writes, record the outcome and release the locks."""
@@ -591,6 +718,7 @@ class InMemoryUnitOfWork:
             self._store.repository_lock.release()
         self._documents.release_locks()
         self._outbox.release_locks()
+        self._contexts.release_lock()
 
 
 class InMemoryTransactionStatus:

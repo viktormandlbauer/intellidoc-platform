@@ -17,6 +17,8 @@ const HIT = {
   page: 3,
   excerpt: 'Rechnung zum Rahmenvertrag 2024-117',
   score: 0.03,
+  uploader: { id: 'u1', username: 'carol' },
+  uploaded_at: '2026-12-01T09:30:00Z',
 }
 
 function renderPage() {
@@ -27,7 +29,14 @@ function renderPage() {
       const request = input as Request
       if (request.url.endsWith('/api/v1/search')) {
         searches.push(await request.json())
-        return json({ items: [HIT], total: 1, offset: 0, limit: 10, semantic: false })
+        return json({
+          items: [HIT],
+          total: 1,
+          offset: 0,
+          limit: 10,
+          semantic: false,
+          facets: { repositories: [], uploaders: [] },
+        })
       }
       return json({ items: [], total: 0, offset: 0, limit: 200 })
     }),
@@ -72,7 +81,7 @@ test('builds a nested filter and searches with it alone', async () => {
   const user = userEvent.setup()
   const searches = renderPage()
 
-  await user.click(screen.getByRole('button', { name: 'Filter' }))
+  await user.click(screen.getByRole('button', { name: 'Term filter' }))
   const filter = screen.getByRole('group', { name: 'Filter' })
   await user.type(within(filter).getByLabelText('Filter term'), 'Rechnung')
   await user.click(within(filter).getAllByRole('button', { name: 'Term' }).at(-1)!)
@@ -108,6 +117,8 @@ test('builds a nested filter and searches with it alone', async () => {
           },
         ],
       },
+      // The metadata filters are always sent; by default they only list every kind of match.
+      filters: { match: ['keyword', 'exact', 'semantic'] },
       offset: 0,
       limit: 10,
     },
@@ -120,7 +131,7 @@ test('an excluded term alone is not searched and the reason is shown', async () 
   const user = userEvent.setup()
   const searches = renderPage()
 
-  await user.click(screen.getByRole('button', { name: 'Filter' }))
+  await user.click(screen.getByRole('button', { name: 'Term filter' }))
   await user.type(screen.getByLabelText('Filter term'), 'Entwurf')
   await user.click(screen.getByRole('checkbox', { name: 'NOT' }))
   await user.click(screen.getByRole('button', { name: 'Search' }))
@@ -133,7 +144,7 @@ test('removing a block updates the filter', async () => {
   const user = userEvent.setup()
   renderPage()
 
-  await user.click(screen.getByRole('button', { name: 'Filter' }))
+  await user.click(screen.getByRole('button', { name: 'Term filter' }))
   await user.type(screen.getByLabelText('Filter term'), 'Vertrag')
   await user.click(screen.getByRole('button', { name: 'Term' }))
   await user.type(screen.getAllByLabelText('Filter term')[1], 'contract')

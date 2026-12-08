@@ -22,6 +22,7 @@ from intellidoc_platform.application.answers import (
 from intellidoc_platform.application.documents import DEFAULT_MAX_UPLOAD_BYTES
 from intellidoc_platform.application.search import DEFAULT_EMBEDDING_TIMEOUT_SECONDS
 from intellidoc_platform.domain.answers import PromptLimits
+from intellidoc_platform.domain.maps import MAP_MAX_PASSAGES
 from intellidoc_platform.domain.search import Ranking
 
 
@@ -81,6 +82,11 @@ class ApiSettings(_QueueSettings, _EmbeddingSettings):
     answer_max_output_tokens: int = Field(default=DEFAULT_MAX_OUTPUT_TOKENS, ge=1, le=4096)
     answer_timeout_seconds: float = Field(default=DEFAULT_ANSWER_TIMEOUT_SECONDS, gt=0)
     answer_concurrency: int = Field(default=DEFAULT_ANSWER_CONCURRENCY, ge=1, le=64)
+
+    # Passage map (ADR-0018). False skips importing umap in the background after start, so
+    # the first map pays its compile time instead.
+    map_max_passages: int = Field(default=MAP_MAX_PASSAGES, ge=1, le=10000)
+    map_warm_up: bool = True
 
     @model_validator(mode="after")
     def _answer_threshold_not_below_search(self) -> Self:

@@ -338,12 +338,15 @@ export interface paths {
          *     Searches only active, indexed documents in active repositories in which the Principal
          *     currently holds a role (Global Admin: all active repositories), read on every request
          *     (REQ-ACL-5, REQ-ACL-6). Returns one hit per document with the page and an excerpt of its best
-         *     passage, ordered by relevance. A listed repository without a role returns 404; if the
+         *     passage, ordered by relevance, and the number of hits per repository and per uploader
+         *     (facets). `filters` narrows hits, total and facets by document, uploader, name, upload time
+         *     and kind of match (REQ-SRCH-7..9). A listed repository without a role returns 404; if the
          *     repositories cannot be read, 503 and nothing is searched. If the embedding service does not
          *     answer in time, the search runs on keywords and exact terms only and `semantic` is false.
          *
-         *     `filter` narrows the hits with a boolean expression of terms, built from nested `and`, `or`
-         *     and `not` blocks; it is evaluated per document. With a filter the query may be left out.
+         *     `filter` narrows the hits with a boolean expression of terms (REQ-SRCH-6), built from nested
+         *     `and`, `or` and `not` blocks; it is evaluated per document. With a filter the query may be
+         *     left out. Both kinds of filter can be combined; a hit must satisfy both.
          *
          *     The query is sent in the body, not in the URL, so it does not end up in access logs.
          */
@@ -374,13 +377,147 @@ export interface paths {
          *     contains the question's exact terms or is semantically close enough to it. Without such a
          *     passage, or without any repository to search, the response says that no answer is available
          *     (`answered` false) and no answer is generated (REQ-ANS-4). A listed repository without a role
-         *     returns 404.
+         *     returns 404. `filters` narrows the passages as in `/search`.
          *
          *     503 if the answer provider cannot be determined, the answer model is unavailable or does not
          *     answer in time, or too many answers are being generated at once. Generating an answer can
          *     take up to a minute with the local model on CPU.
          */
         post: operations["answer_api_v1_answers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contexts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's contexts
+         * @description The caller's own contexts, most recently changed first (REQ-CTX-1).
+         */
+        get: operations["list_contexts_api_v1_contexts_get"];
+        put?: never;
+        /**
+         * Create a context
+         * @description A new context of the caller, visible only to them (REQ-CTX-1), optionally with documents
+         *     from any of their repositories (REQ-CTX-2). 404 if the caller cannot read one of the
+         *     documents; nothing is created then. 409 for more than 100 documents.
+         */
+        post: operations["create_context_api_v1_contexts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contexts/{context_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a context
+         * @description The context with the selected documents the caller may read now, and the number of
+         *     those they may not (REQ-CTX-3). 404 for a context of another user, also for Global Admins.
+         */
+        get: operations["read_context_api_v1_contexts__context_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a context
+         * @description Deletes the context and its selection; the documents are not affected (REQ-CTX-1).
+         */
+        delete: operations["delete_context_api_v1_contexts__context_id__delete"];
+        options?: never;
+        head?: never;
+        /** Rename a context */
+        patch: operations["rename_context_api_v1_contexts__context_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/contexts/{context_id}/documents/{document_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add a document to a context
+         * @description Selects a document the caller may read, from any of their repositories; selecting it
+         *     again changes nothing (REQ-CTX-2). 404 if the caller cannot read the document, 409 if the
+         *     context holds 100 documents already.
+         */
+        put: operations["add_context_document_api_v1_contexts__context_id__documents__document_id__put"];
+        post?: never;
+        /**
+         * Remove a document from a context
+         * @description Removes the document from the selection; removing one that is not selected changes
+         *     nothing. Returns the context.
+         */
+        delete: operations["remove_context_document_api_v1_contexts__context_id__documents__document_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contexts/{context_id}/answers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask a question about a context
+         * @description A generated answer from the context's documents only, with a source for every passage
+         *     (REQ-CTX-4). Retrieval, relevance rule and limits are those of `/answers`: only passages of
+         *     selected documents the caller may currently search are used, and without a relevant one no
+         *     answer is available (`answered` false). 503 as for `/answers`.
+         */
+        post: operations["ask_context_api_v1_contexts__context_id__answers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Map passages and place a question (Reader)
+         * @description Passages laid out in two dimensions by meaning, with a question placed among them
+         *     (REQ-MAP-1..3, ADR-0018).
+         *
+         *     Contains the embedded passages of active, indexed documents in active repositories in which
+         *     the Principal currently holds a role (Global Admin: all active repositories), read on every
+         *     request (REQ-ACL-5, REQ-ACL-6): at most 2,000, those of the most recently uploaded documents.
+         *     Positions stay the same while these passages do. With `question`, the response places it in
+         *     the map and lists its 10 most similar passages with their cosine similarity. Distances in
+         *     the map are not to scale; the similarities are those of the full embeddings. A listed
+         *     repository without a role returns 404; if the repositories cannot be read, 503. If the
+         *     question cannot be embedded, the map comes without it and `semantic` is false.
+         *
+         *     The question is sent in the body, not in the URL, so it does not end up in access logs.
+         */
+        post: operations["passage_map_api_v1_map_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -421,6 +558,8 @@ export interface components {
              * @description Answer only from these repositories; 404 if the Principal has no role in one of them. Left out: all repositories the Principal may search.
              */
             repository_ids?: string[] | null;
+            /** @description Narrow the passages like a search (US-17); a minimum similarity can only make the relevance rule stricter */
+            filters?: components["schemas"]["SearchFilters"] | null;
         };
         /** AnswerResponse */
         AnswerResponse: {
@@ -488,6 +627,140 @@ export interface components {
             username: string;
             /** Password */
             password: string;
+        };
+        /** ContextCreate */
+        ContextCreate: {
+            /**
+             * Name
+             * @description 1 to 100 characters; surrounding whitespace is removed
+             * @example Rahmenverträge 2024
+             */
+            name: string;
+            /**
+             * Document Ids
+             * @description Documents to select; 404 if the caller cannot read one of them
+             */
+            document_ids?: string[];
+        };
+        /** ContextDocumentResponse */
+        ContextDocumentResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Repository Id
+             * Format: uuid
+             */
+            repository_id: string;
+            /** Repository Name */
+            repository_name: string;
+            uploader: components["schemas"]["UploaderResponse"];
+            /**
+             * Uploaded At
+             * Format: date-time
+             */
+            uploaded_at: string;
+            /** @description Only `indexed` documents contribute passages to answers */
+            status: components["schemas"]["ProcessingStatus"];
+            /**
+             * Added At
+             * Format: date-time
+             */
+            added_at: string;
+        };
+        /** ContextListResponse */
+        ContextListResponse: {
+            /** Items */
+            items: components["schemas"]["ContextSummaryResponse"][];
+            /**
+             * Total
+             * @description Number of the caller's contexts in all pages
+             */
+            total: number;
+            /** Offset */
+            offset: number;
+            /** Limit */
+            limit: number;
+        };
+        /**
+         * ContextQuestion
+         * @description A question about the documents of a context.
+         */
+        ContextQuestion: {
+            /**
+             * Question
+             * @description The question in natural language (REQ-CTX-4)
+             * @example Welche Kündigungsfristen gelten?
+             */
+            question: string;
+        };
+        /** ContextResponse */
+        ContextResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Documents
+             * @description Selected documents the caller may read now, in the order they were added
+             */
+            documents: components["schemas"]["ContextDocumentResponse"][];
+            /**
+             * Unavailable Count
+             * @description Selected documents the caller may not read now (role revoked, document or repository deactivated); they are neither listed nor used (REQ-CTX-3)
+             */
+            unavailable_count: number;
+        };
+        /** ContextSummaryResponse */
+        ContextSummaryResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Document Count
+             * @description Selected documents, including unavailable ones
+             */
+            document_count: number;
+        };
+        /** ContextUpdate */
+        ContextUpdate: {
+            /**
+             * Name
+             * @description 1 to 100 characters; surrounding whitespace is removed
+             * @example Rahmenverträge 2024
+             */
+            name: string;
         };
         /** DocumentListResponse */
         DocumentListResponse: {
@@ -568,6 +841,31 @@ export interface components {
              */
             details?: components["schemas"]["ErrorDetail"][] | null;
         };
+        /** FacetValueResponse */
+        FacetValueResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Count
+             * @description Number of hits with this value
+             */
+            count: number;
+        };
+        /**
+         * FacetsResponse
+         * @description Hits of the whole filtered result list per value, most hits first (REQ-SRCH-9).
+         */
+        FacetsResponse: {
+            /** Repositories */
+            repositories: components["schemas"]["FacetValueResponse"][];
+            /** Uploaders */
+            uploaders: components["schemas"]["FacetValueResponse"][];
+        };
         /** HealthResponse */
         HealthResponse: {
             /**
@@ -577,6 +875,125 @@ export interface components {
              */
             status: "ok";
         };
+        /** MapNeighbourResponse */
+        MapNeighbourResponse: {
+            /**
+             * Index
+             * @description Position of the passage in `items`
+             */
+            index: number;
+            /**
+             * Similarity
+             * @description Cosine similarity of the full embeddings
+             */
+            similarity: number;
+        };
+        /** MapPassageResponse */
+        MapPassageResponse: {
+            /**
+             * Chunk Id
+             * Format: uuid
+             */
+            chunk_id: string;
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /** Document Name */
+            document_name: string;
+            /**
+             * Repository Id
+             * Format: uuid
+             */
+            repository_id: string;
+            /** Repository Name */
+            repository_name: string;
+            /** Page */
+            page: number;
+            /** @description Detected language; simple if unknown */
+            language: components["schemas"]["TextSearchConfig"];
+            /**
+             * Excerpt
+             * @description The start of the passage
+             */
+            excerpt: string;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
+        /** MapQuestionResponse */
+        MapQuestionResponse: {
+            /** Text */
+            text: string;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /**
+             * Nearest
+             * @description Most similar passages first
+             */
+            nearest: components["schemas"]["MapNeighbourResponse"][];
+        };
+        /**
+         * MapRequest
+         * @description The passage map of all repositories the Principal may search, or of the listed ones.
+         */
+        MapRequest: {
+            /**
+             * Repository Ids
+             * @description Restrict the map to these repositories; 404 if the Principal has no role in one of them. Left out: all repositories the Principal may search.
+             */
+            repository_ids?: string[] | null;
+            /**
+             * Question
+             * @description Place this question in the map, with its most similar passages (REQ-MAP-3)
+             * @example Wann muss die Rechnung bezahlt werden?
+             */
+            question?: string | null;
+        };
+        /** MapResponse */
+        MapResponse: {
+            /**
+             * Items
+             * @description The passages, newest documents first (REQ-MAP-1, REQ-MAP-2)
+             */
+            items: components["schemas"]["MapPassageResponse"][];
+            /**
+             * Total
+             * @description Embedded passages in scope; more than `items` if capped
+             */
+            total: number;
+            /** @description The question placed in the map; null without a question or if `semantic` is false */
+            question: components["schemas"]["MapQuestionResponse"] | null;
+            /**
+             * Semantic
+             * @description false if the question could not be embedded
+             */
+            semantic: boolean;
+            thresholds: components["schemas"]["MapThresholdsResponse"];
+        };
+        /** MapThresholdsResponse */
+        MapThresholdsResponse: {
+            /**
+             * Search
+             * @description Minimum similarity of a semantic search match
+             */
+            search: number;
+            /**
+             * Answer
+             * @description Minimum similarity of a passage used for an answer
+             */
+            answer: number;
+        };
+        /**
+         * MatchKind
+         * @description The sub-queries of the hybrid search (ADR-0009) a search may run (REQ-SRCH-8).
+         * @enum {string}
+         */
+        MatchKind: "keyword" | "exact" | "semantic";
         /** MemberListResponse */
         MemberListResponse: {
             /** Items */
@@ -696,6 +1113,49 @@ export interface components {
          * @enum {string}
          */
         Role: "reader" | "contributor" | "repo_admin";
+        /**
+         * SearchFilters
+         * @description Conditions that narrow a search or the passages of an answer; all must hold (REQ-SRCH-7,
+         *     REQ-SRCH-8). Filtered-out documents count nowhere: not in hits, totals or facets.
+         */
+        SearchFilters: {
+            /**
+             * Document Ids
+             * @description Only these documents; one the caller cannot search matches nothing
+             */
+            document_ids?: string[] | null;
+            /**
+             * Uploader Ids
+             * @description Only documents uploaded by these users
+             */
+            uploader_ids?: string[] | null;
+            /**
+             * Name
+             * @description Only documents whose name contains this text, case-insensitively
+             * @example Rahmenvertrag
+             */
+            name?: string | null;
+            /**
+             * Uploaded From
+             * @description Only documents uploaded at or after this time
+             */
+            uploaded_from?: string | null;
+            /**
+             * Uploaded Before
+             * @description Only documents uploaded before this time
+             */
+            uploaded_before?: string | null;
+            /**
+             * Match
+             * @description Kinds of match to run: `keyword` (full text), `exact` (exact term or phrase), `semantic` (meaning). Default: all
+             */
+            match?: components["schemas"]["MatchKind"][];
+            /**
+             * Min Similarity
+             * @description Minimum cosine similarity of a semantic match; applies only if it is above the configured minimum
+             */
+            min_similarity?: number | null;
+        };
         /** SearchHitResponse */
         SearchHitResponse: {
             /**
@@ -727,6 +1187,12 @@ export interface components {
              * @description Relevance; hits are ordered by it, descending
              */
             score: number;
+            uploader: components["schemas"]["UploaderResponse"];
+            /**
+             * Uploaded At
+             * Format: date-time
+             */
+            uploaded_at: string;
         };
         /**
          * SearchRequest
@@ -778,6 +1244,8 @@ export interface components {
              * @description Restrict the search to these repositories; 404 if the Principal has no role in one of them. Left out: all repositories the Principal may search.
              */
             repository_ids?: string[] | null;
+            /** @description Narrow the search further (US-17) */
+            filters?: components["schemas"]["SearchFilters"] | null;
             /**
              * Offset
              * @description Number of hits to skip
@@ -809,9 +1277,10 @@ export interface components {
             limit: number;
             /**
              * Semantic
-             * @description false if the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009); also false for a search by filter only
+             * @description false if semantic matching was asked for but the query could not be embedded: the hits then come from keyword and exact-term matching only and can miss paraphrases (ADR-0009); also false for a search by filter only
              */
             semantic: boolean;
+            facets: components["schemas"]["FacetsResponse"];
         };
         /**
          * TermFilter
@@ -829,6 +1298,12 @@ export interface components {
              */
             text: string;
         };
+        /**
+         * TextSearchConfig
+         * @description The PostgreSQL text-search configuration of a document's chunks (ADR-0009).
+         * @enum {string}
+         */
+        TextSearchConfig: "german" | "english" | "simple";
         /** TokenResponse */
         TokenResponse: {
             /** Access Token */
@@ -2316,6 +2791,570 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnswerResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_contexts_api_v1_contexts_get: {
+        parameters: {
+            query?: {
+                /** @description Number of items to skip */
+                offset?: number;
+                /** @description Page size */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextListResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_context_api_v1_contexts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_context_api_v1_contexts__context_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_context_api_v1_contexts__context_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    rename_context_api_v1_contexts__context_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    add_context_document_api_v1_contexts__context_id__documents__document_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    remove_context_document_api_v1_contexts__context_id__documents__document_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    ask_context_api_v1_contexts__context_id__answers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                context_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextQuestion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    passage_map_api_v1_map_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapResponse"];
                 };
             };
             /** @description Unauthorized */

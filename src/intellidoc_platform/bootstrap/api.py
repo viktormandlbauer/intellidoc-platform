@@ -4,6 +4,7 @@ Run with ``uvicorn --factory intellidoc_platform.bootstrap.api:create_app``. Bes
 every API instance runs the outbox relay in background threads (ADR-0007).
 """
 
+import threading
 from datetime import timedelta
 
 from fastapi import FastAPI
@@ -14,6 +15,7 @@ from intellidoc_platform.adapters.outbound.answer.openai_chat import OpenAiChatM
 from intellidoc_platform.adapters.outbound.auth.argon2_hasher import Argon2PasswordHasher
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
 from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
+from intellidoc_platform.adapters.outbound.layout.umap_layout import UmapLayout
 from intellidoc_platform.adapters.outbound.pdf.pdfium_validator import PdfiumValidator
 from intellidoc_platform.adapters.outbound.postgres.documents import PostgresTransactionStatus
 from intellidoc_platform.adapters.outbound.postgres.settings import PostgresSystemSettings
@@ -27,7 +29,9 @@ from intellidoc_platform.adapters.outbound.search.postgres_index import Postgres
 from intellidoc_platform.adapters.outbound.system.clock import SystemClock
 from intellidoc_platform.application.answers import QuestionAnswering
 from intellidoc_platform.application.auth import Login
+from intellidoc_platform.application.contexts import ContextManagement
 from intellidoc_platform.application.documents import DocumentManagement
+from intellidoc_platform.application.maps import MapThresholds, PassageMapping
 from intellidoc_platform.application.processing import OutboxRelay
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
@@ -59,13 +63,24 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         unit_of_work=unit_of_work,
     )
     embedder = TeiEmbedder(settings.embedding_url, model=settings.embedding_model)
+    index = PostgresSearchIndex(
+        engine, embedding_model=settings.embedding_model, ranking=settings.ranking()
+    )
     search = DocumentSearch(
         unit_of_work,
-        PostgresSearchIndex(
-            engine, embedding_model=settings.embedding_model, ranking=settings.ranking()
-        ),
+        index,
         embedder,
         embedding_timeout=settings.search_embedding_timeout_seconds,
+    )
+    layout = UmapLayout()
+    maps = PassageMapping(
+        unit_of_work,
+        index,
+        embedder,
+        layout,
+        MapThresholds(search=settings.search_min_similarity, answer=settings.answer_min_similarity),
+        embedding_timeout=settings.search_embedding_timeout_seconds,
+        max_passages=settings.map_max_passages,
     )
     # Providers with a configured connection (ADR-0010); the external provider follows with US-16.
     answer_models: dict[AnswerProvider, OpenAiChatModel] = {}
@@ -73,6 +88,12 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         answer_models[AnswerProvider.LOCAL] = OpenAiChatModel(
             settings.answer_model_url, model=settings.answer_model
         )
+    answers = QuestionAnswering(
+        search,
+        PostgresSystemSettings(engine),
+        answer_models,
+        settings.answer_limits(),
+    )
     services = ApiServices(
         authenticator=tokens,
         clock=clock,
@@ -89,12 +110,9 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
             max_upload_bytes=settings.max_upload_bytes,
         ),
         search=search,
-        answers=QuestionAnswering(
-            search,
-            PostgresSystemSettings(engine),
-            answer_models,
-            settings.answer_limits(),
-        ),
+        answers=answers,
+        contexts=ContextManagement(unit_of_work, clock, answers),
+        maps=maps,
         upload_temp_dir=settings.upload_temp_dir,
     )
     publisher = RabbitMqJobPublisher(broker(settings))
@@ -112,6 +130,9 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     def start() -> None:
         for task in tasks:
             task.start()
+        if settings.map_warm_up:
+            # Compiles umap's numba code without delaying start-up (ADR-0018, rule 5).
+            threading.Thread(target=layout.warm_up, name="map warm-up", daemon=True).start()
 
     def stop() -> None:
         for task in tasks:

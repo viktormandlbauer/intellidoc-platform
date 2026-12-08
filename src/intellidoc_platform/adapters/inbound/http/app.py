@@ -12,8 +12,10 @@ from intellidoc_platform.adapters.inbound.http.paths import API_PREFIX
 from intellidoc_platform.adapters.inbound.http.routers import (
     answers,
     auth,
+    contexts,
     documents,
     health,
+    maps,
     repositories,
     search,
     users,
@@ -56,6 +58,8 @@ def create_app(
         documents.router,
         search.router,
         answers.router,
+        contexts.router,
+        maps.router,
     ):
         app.include_router(router, prefix=API_PREFIX)
     return app

@@ -121,6 +121,8 @@ def test_ac_7_3_hit_fields_and_order(api: Api) -> None:
         "page": first["page"],
         "excerpt": first["excerpt"],
         "score": first["score"],
+        "uploader": {"id": str(api.users["bob"].id), "username": "bob"},
+        "uploaded_at": api.documents["D1"].uploaded_at.isoformat().replace("+00:00", "Z"),
     }
     assert first["page"] in (1, 3)
     assert TERM in first["excerpt"]
@@ -293,6 +295,7 @@ def test_empty_scope_returns_no_hits_without_querying_the_index(api: Api) -> Non
         "offset": 0,
         "limit": 10,
         "semantic": True,
+        "facets": {"repositories": [], "uploaders": []},
     }
     assert api.search_index.calls == 0
     assert api.embedder.queries == []
@@ -400,6 +403,17 @@ def test_filter_narrows_a_query(api: Api) -> None:
 
     assert _ids(response) == [str(api.documents["D1"].id)]
     assert response.json()["semantic"] is True
+
+
+def test_boolean_filter_and_metadata_filters_combine(api: Api) -> None:
+    """REQ-SRCH-6 and REQ-SRCH-7: a hit satisfies both, also without a query."""
+    invoice = _add_document(api, "R1", "Rechnung 2024-117.", name="Rechnung.pdf")
+
+    response = _filter(api, "carol", _term(TERM), filters={"name": "rechnung"})
+
+    # D1 also contains the term, but its name does not match.
+    assert _ids(response) == [str(invoice.id)]
+    assert response.json()["total"] == 1
 
 
 @pytest.mark.parametrize("actor", sorted(FINDS_D1))

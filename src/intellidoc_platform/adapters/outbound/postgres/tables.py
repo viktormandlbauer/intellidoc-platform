@@ -181,6 +181,28 @@ Index(
     postgresql_ops={"embedding": "vector_cosine_ops"},
 )
 
+# Saved contexts: a user's selection of documents, by ID only (diagrams/erd.md, ADR-0017).
+contexts = Table(
+    "contexts",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("owner_id", UUID(as_uuid=True), ForeignKey("users.id"), nullable=False),
+    Column("name", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("char_length(name) BETWEEN 1 AND 100", name="name"),
+)
+# The owner's contexts, most recently changed first (REQ-CTX-1).
+Index("ix_contexts_owner_id_updated_at", contexts.c.owner_id, contexts.c.updated_at)
+
+context_documents = Table(
+    "context_documents",
+    metadata,
+    Column("context_id", UUID(as_uuid=True), ForeignKey("contexts.id"), primary_key=True),
+    Column("document_id", UUID(as_uuid=True), ForeignKey("documents.id"), primary_key=True),
+    Column("added_at", DateTime(timezone=True), nullable=False),
+)
+
 ANSWER_PROVIDERS = ("local", "external")
 
 # System-wide settings (diagrams/erd.md, ADR-0010). The migration creates answer_provider = local.

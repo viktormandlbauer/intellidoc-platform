@@ -48,6 +48,9 @@ Repository roles are hierarchical (Reader ⊂ Contributor ⊂ Repo Admin). A use
 | US-12 | S | API keys for integrations |
 | US-13 | M | Generated answers with sources |
 | US-16 | S | Enable an external answer provider |
+| US-17 | S | Narrow search with filters |
+| US-18 | S | Ask questions about a saved context |
+| US-19 | S | See passages and a question on a map of meaning |
 
 ### 3.2 Test data
 
@@ -211,6 +214,9 @@ All acceptance criteria start from the following base state, unless their **Give
 | US-11 | S | As a **Global Admin**, I want to deactivate a whole repository, so that obsolete collections disappear without data loss. | REQ-REP-4 |
 | US-12 | S | As a **developer of another system**, I want to access the API with an API key bound to a user, so that scripts can upload and search without interactive login. | REQ-AUT-3 |
 | US-16 | S | As a **Global Admin**, I want to enable or disable an external language model provider for answers for the whole system, so that we get faster or better answers when local hardware is too slow, and can stop sending passages out at any time. | REQ-ANS-5 |
+| US-17 | S | As a **Reader**, I want to narrow a search by repository, document name, uploader, upload time and kind of match, so that I can pick the right candidate documents among many hits. | REQ-SRCH-7, REQ-SRCH-8, REQ-SRCH-9 |
+| US-18 | S | As a **Reader**, I want to collect documents from several repositories into a named context and ask questions about only those documents, so that answers are based on the documents I chose. | REQ-CTX-1, REQ-CTX-2, REQ-CTX-3, REQ-CTX-4 |
+| US-19 | S | As a **Reader**, I want to see the passages I may read on a two-dimensional map of meaning and place a question in it, so that I understand why semantic search and answers find the passages they find. | REQ-MAP-1, REQ-MAP-2, REQ-MAP-3 |
 
 ## 4. Functional requirements
 
@@ -266,6 +272,9 @@ All acceptance criteria start from the following base state, unless their **Give
 - **REQ-SRCH-4** [M] (US-7) For queries consisting of an identifier-like term (e.g. a contract number or name), the document containing that term shall rank within the first 10 hits. The share of exact-term queries of the evaluation set for which this must hold is the exact-term target of NFR-3.
 - **REQ-SRCH-5** [S] (US-7) The system shall support documents and queries in German and English, including queries in one language matching documents in the other (semantic part).
 - **REQ-SRCH-6** [S] (US-7) The API shall accept a boolean filter of terms combined with AND, OR and NOT and nested in groups (at most 6 levels and 20 terms, each 1–200 characters). A term holds for a document if one of its passages contains it as a phrase, in the passage's language or word for word; the filter is evaluated per document, so terms combined with AND may be on different pages. Only documents for which the filter holds are hits; a query, if given, ranks them, otherwise they are ranked by the number of filter terms in their best passage.
+- **REQ-SRCH-7** [S] (US-17) The API shall accept, together with the query, filters on document name (case-insensitive substring), uploader (list of user IDs), upload time (from inclusive, to exclusive) and document IDs. Filters are combined with each other and with the repository restriction by AND, and applied before ranking: filtered-out documents shall not appear in hits, hit counts, excerpts or facets. A listed document or uploader the Principal cannot search simply matches nothing.
+- **REQ-SRCH-8** [S] (US-17) The API shall allow restricting a search to any non-empty combination of keyword, exact-term and semantic matching, and raising, but not lowering, the minimum semantic similarity of a match.
+- **REQ-SRCH-9** [S] (US-17) Each hit shall also contain the document's uploader and upload timestamp. The response shall state, for the whole filtered result list, the number of hits per repository and per uploader, with their names.
 
 ### 4.6 Answers
 
@@ -274,6 +283,19 @@ All acceptance criteria start from the following base state, unless their **Give
 - **REQ-ANS-3** [M] (US-13) Answers are subject to the same access restriction as search (REQ-ACL-5, REQ-ACL-6): only passages the Principal may currently find shall be used to generate the answer or appear as sources.
 - **REQ-ANS-4** [M] (US-13) If search returns no relevant passage for a question, the API shall state that no answer is available instead of generating one.
 - **REQ-ANS-5** [S] (US-16) The API shall allow a Global Admin to enable and disable answer generation by an external language model provider for the whole system, and to read the current setting. It shall be disabled by default. While it is disabled, no question or passage shall be sent outside the deployment; a change shall take effect with the next answer request.
+
+### 4.7 Contexts
+
+- **REQ-CTX-1** [S] (US-18) The API shall allow every user to create, list, rename and delete their own contexts: named selections (name of 1–100 characters) of at most 100 documents. A context is visible only to its owner; for every other user, Global Admins included, it does not exist (404). Deleting a context removes it physically; the documents are not affected.
+- **REQ-CTX-2** [S] (US-18) The API shall allow the owner to add to a context any active document they may read, from any of their repositories, and to remove any document from it. Adding a document the owner may not read shall return 404.
+- **REQ-CTX-3** [S] (US-18) Reading a context shall list only the documents its owner may currently read (REQ-ACL-5, REQ-ACL-6), and the number of selected documents that are currently not available. Access changes shall not change the stored selection.
+- **REQ-CTX-4** [S] (US-18) The API shall accept a question about a context and answer it as in REQ-ANS-1…4, generated only from passages of the context's documents that the owner may currently search. If none of them is available or none has a relevant passage, the API shall state that no answer is available.
+
+### 4.8 Passage map
+
+- **REQ-MAP-1** [S] (US-19) The API shall return, for the embedded passages of the active, indexed documents the Principal may currently search (REQ-ACL-5, REQ-ACL-6), optionally restricted to a list of repository IDs, a position in two dimensions per passage, computed from the passage embeddings so that passages with similar meaning lie close together. Each passage shall carry document ID and name, repository ID and name, page, language and an excerpt. A listed repository without a role shall return 404.
+- **REQ-MAP-2** [S] (US-19) The map shall contain at most 2,000 passages, those of the most recently uploaded documents, and state the total number of embedded passages in scope. Positions shall not change between requests while the passages in the map are unchanged.
+- **REQ-MAP-3** [S] (US-19) The API shall accept an optional question (1–500 characters), place it in the same map and return its 10 most similar passages of the map with their cosine similarity, together with the minimum similarities of search and answers. If the question cannot be embedded, the API shall return the map without the question and say so.
 
 ## 5. Non-functional requirements
 
@@ -303,4 +325,7 @@ The target values below are first estimates. Confirm them during MVP validation.
 | Processing status | `pending`, `processing`, `indexed` or `failed`. |
 | Answer provider | The language model that generates answers: the local answer model (default) or an external provider, if a Global Admin has enabled it (REQ-ANS-5). |
 | Recall@10 | Share of a query's expected documents that appear in its top 10 hits, averaged over all queries. |
+| Context | A user's named selection of documents from one or more repositories, to ask questions about only those documents (US-18). |
+| Passage map | Two-dimensional layout of passage embeddings, in which passages with similar meaning lie close together; distances between groups are not to scale (US-19). |
+| Facet | Number of hits of a filtered result list per repository or per uploader, offered as filter values (REQ-SRCH-9). |
 | Inactive | Soft-deleted: data is retained. Inactive documents and repositories are excluded from listing, download and search; inactive users cannot authenticate. |

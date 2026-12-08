@@ -30,6 +30,7 @@ from intellidoc_platform.domain.answers import (
     question_text,
 )
 from intellidoc_platform.domain.errors import ServiceUnavailable
+from intellidoc_platform.domain.search import NO_FILTER, SearchFilter
 from intellidoc_platform.domain.users import Principal
 
 logger = logging.getLogger(__name__)
@@ -138,21 +139,22 @@ class QuestionAnswering:
         principal: Principal,
         question: str,
         repository_ids: Collection[UUID] | None = None,
+        *,
+        filters: SearchFilter = NO_FILTER,
     ) -> AnswerResult:
         """An answer generated only from relevant passages the Principal may currently find.
 
-        REQ-ANS-1..4. A requested repository without a role gives ``NotFound`` as in search; an
-        empty scope gives "no answer available" without retrieval.
+        REQ-ANS-1..4, REQ-CTX-4. A requested repository without a role gives ``NotFound`` as in
+        search; an empty scope or a filter that matches nothing gives "no answer available"
+        without retrieval. ``filters`` narrows the passages like a search (ADR-0017); its
+        minimum similarity can only raise the relevance threshold.
         """
         text = question_text(question)
         retrieved = self._search.passages(
-            principal, text, repository_ids, limit=self._limits.candidates
+            principal, text, repository_ids, filters=filters, limit=self._limits.candidates
         )
-        relevant = [
-            passage
-            for passage in retrieved.passages
-            if is_relevant(passage, self._limits.min_similarity)
-        ]
+        threshold = filters.min_similarity_above(self._limits.min_similarity)
+        relevant = [passage for passage in retrieved.passages if is_relevant(passage, threshold)]
         if not relevant:
             return AnswerResult(answer=None, sources=[], semantic=retrieved.semantic)
         model = self._select_model()

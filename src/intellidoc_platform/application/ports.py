@@ -14,6 +14,7 @@ from uuid import UUID
 
 from intellidoc_platform.domain.access import RepositoryScope
 from intellidoc_platform.domain.answers import Prompt
+from intellidoc_platform.domain.contexts import Context, SelectedDocument
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
@@ -23,8 +24,15 @@ from intellidoc_platform.domain.documents import (
     ProcessingJob,
     TextSearchConfig,
 )
+from intellidoc_platform.domain.maps import EmbeddedPassages, Layout
 from intellidoc_platform.domain.repositories import Member, Repository, Role
-from intellidoc_platform.domain.search import HitPage, Passage, SearchQuery
+from intellidoc_platform.domain.search import (
+    NO_FILTER,
+    HitPage,
+    Passage,
+    SearchFilter,
+    SearchQuery,
+)
 from intellidoc_platform.domain.users import Principal, User, Username
 
 
@@ -247,6 +255,49 @@ class ChunkRepository(Protocol):
         ...
 
 
+class ContextRepository(Protocol):
+    """Saved contexts and their selected documents (ERD ``CONTEXT``, ``CONTEXT_DOCUMENT``,
+    ADR-0017)."""
+
+    def get(self, context_id: UUID, *, for_update: bool = False) -> Context | None:
+        """The context of any owner. With ``for_update`` it is locked until the unit of work
+        ends, which serializes changes to its selection."""
+        ...
+
+    def add(self, context: Context) -> None: ...
+
+    def update(self, context: Context) -> None:
+        """Store the name and ``updated_at``."""
+        ...
+
+    def delete(self, context_id: UUID) -> None:
+        """Delete the context and its selection; the documents are not affected."""
+        ...
+
+    def list_for_owner(self, owner_id: UUID, *, offset: int, limit: int) -> list[Context]:
+        """The owner's contexts, most recently changed first, then by ID."""
+        ...
+
+    def count_for_owner(self, owner_id: UUID) -> int: ...
+
+    def count_documents(self, context_ids: Collection[UUID]) -> dict[UUID, int]:
+        """Number of selected documents per context, available or not; 0 for none."""
+        ...
+
+    def list_documents(self, context_id: UUID) -> list[SelectedDocument]:
+        """All selected documents with their repositories, whatever their state, in the order
+        they were added, then by document ID."""
+        ...
+
+    def add_document(self, context_id: UUID, document_id: UUID, added_at: datetime) -> None:
+        """Select the document; does nothing if it is selected already."""
+        ...
+
+    def remove_document(self, context_id: UUID, document_id: UUID) -> None:
+        """Remove the document from the selection; does nothing if it is not selected."""
+        ...
+
+
 class CommitOutcomeUnknown(Exception):
     """The connection was lost while committing; the transaction may or may not commit.
 
@@ -283,6 +334,9 @@ class UnitOfWork(Protocol):
 
     @property
     def chunks(self) -> ChunkRepository: ...
+
+    @property
+    def contexts(self) -> ContextRepository: ...
 
     def __enter__(self) -> Self: ...
 
@@ -465,18 +519,54 @@ class SearchIndex(Protocol):
 
     Both operations require a ``RepositoryScope`` (ADR-0005); there is no search without one.
     Only chunks of active documents in status ``indexed`` in active repositories of the scope
-    are considered, in every sub-query, before ranking and counting. Both raise
-    ``ServiceUnavailable`` if the index cannot be reached.
+    that satisfy ``filters`` are considered, in every sub-query, before ranking, counting and
+    facets (ADR-0017). Only the sub-queries in ``filters.match`` run, the vector sub-query only
+    with a query vector. Both raise ``ServiceUnavailable`` if the index cannot be reached.
     """
 
     def search(
-        self, scope: RepositoryScope, query: SearchQuery, *, offset: int, limit: int
+        self,
+        scope: RepositoryScope,
+        query: SearchQuery,
+        *,
+        filters: SearchFilter = NO_FILTER,
+        offset: int,
+        limit: int,
     ) -> HitPage:
-        """One hit per document, ranked by its best chunk, and the total number of hits."""
+        """One hit per document, ranked by its best chunk, the total number of hits and the
+        facets of the whole result list."""
         ...
 
-    def passages(self, scope: RepositoryScope, query: SearchQuery, *, limit: int) -> list[Passage]:
+    def passages(
+        self,
+        scope: RepositoryScope,
+        query: SearchQuery,
+        *,
+        filters: SearchFilter = NO_FILTER,
+        limit: int,
+    ) -> list[Passage]:
         """The top ``limit`` fused chunks, not collapsed per document, best first."""
+        ...
+
+    def embedded_passages(self, scope: RepositoryScope, *, limit: int) -> EmbeddedPassages:
+        """The chunks with an embedding of the configured model, of the same documents as the
+        other operations, the most recently uploaded documents first and in document order
+        within a document, at most ``limit``; and how many there are in total (REQ-MAP-2).
+        """
+        ...
+
+
+class PassageLayout(Protocol):
+    """Lays out passage vectors in two dimensions (ADR-0018).
+
+    The same vectors always get the same points, also when a query is placed among them.
+    """
+
+    def layout(
+        self, vectors: Sequence[Embedding], query: Embedding | None, *, neighbours: int
+    ) -> Layout:
+        """One point per vector; with a query, its point and its ``neighbours`` most similar
+        vectors by cosine similarity of the full vectors."""
         ...
 
 

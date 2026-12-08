@@ -4,79 +4,123 @@ import {
   Badge,
   Button,
   Card,
+  Collapse,
+  Divider,
+  Grid,
   Group,
-  Loader,
-  MultiSelect,
   Pagination,
-  SegmentedControl,
   Stack,
   Text,
   TextInput,
-  Textarea,
   Title,
+  useMatches,
 } from '@mantine/core'
 import {
-  IconAlertTriangle,
+  IconAdjustmentsHorizontal,
+  IconCheck,
   IconFileText,
   IconFilter,
-  IconMessageQuestion,
+  IconPlus,
   IconSearch,
 } from '@tabler/icons-react'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router'
-import { api, errorMessage, unwrap, type AnswerResponse, type SearchHit } from '../api/client'
-import { useRepositories } from '../api/queries'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router'
+import { api, errorMessage, unwrap, type SearchHit } from '../api/client'
+import { useContextDetails, useRepositories } from '../api/queries'
+import { KeywordOnlyBadge } from '../components/AnswerCard'
+import { AskPanel, ContextPanel } from '../components/ContextPanel'
 import { QueryBuilder } from '../components/QueryBuilder'
+import { SearchFiltersPanel } from '../components/SearchFiltersPanel'
+import { formatDate } from '../format'
 import { documentViewerPath } from '../paths'
+import { useToggleContextDocument } from '../search/contexts'
 import { describeFilter, newGroup, searchProblem, toApiFilter, type ApiFilter, type GroupBlock } from '../search/filter'
+import {
+  DEFAULT_FILTERS,
+  activeFilterCount,
+  dateRangeError,
+  repositoryScope,
+  toApiFilters,
+  type FilterState,
+} from '../search/filters'
 
 const PAGE_SIZE = 10
 const MAX_TEXT = 500
+const CONTEXT_PARAM = 'context'
+const SEPARATOR = '1px solid var(--mantine-color-default-border)'
 
-type Mode = 'search' | 'ask'
-
+/**
+ * The search and answer pipeline: 1 find candidates with filters, 2 collect them in a saved
+ * context, 3 ask questions about that context (US-17, US-18, ADR-0017).
+ */
 export function FindPage() {
-  const [mode, setMode] = useState<Mode>('search')
-  const [repositoryIds, setRepositoryIds] = useState<string[]>([])
-  const repositories = useRepositories()
+  const [params, setParams] = useSearchParams()
+  const contextId = params.get(CONTEXT_PARAM)
+  const context = useContextDetails(contextId)
+  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS)
+  // The three steps share one card: side by side from lg, stacked below, split by a line either way.
+  const sideBySide = useMatches({ base: false, lg: true })
+
+  function selectContext(id: string | null) {
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous)
+        if (id === null) next.delete(CONTEXT_PARAM)
+        else next.set(CONTEXT_PARAM, id)
+        return next
+      },
+      { replace: true },
+    )
+  }
+
+  // A context that is gone (deleted elsewhere) is dropped from the URL.
+  useEffect(() => {
+    if (context.isError) selectContext(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [context.isError])
 
   return (
-    <Stack maw={900}>
+    <Stack>
       <Title order={2}>Search and ask</Title>
-      <Group align="flex-end">
-        <SegmentedControl
-          value={mode}
-          onChange={(value) => setMode(value as Mode)}
-          data={[
-            { value: 'search', label: 'Search' },
-            { value: 'ask', label: 'Ask a question' },
-          ]}
-        />
-        <MultiSelect
-          flex={1}
-          miw={240}
-          label="Repositories"
-          placeholder={repositoryIds.length === 0 ? 'All my repositories' : undefined}
-          data={(repositories.data?.items ?? []).map((r) => ({ value: r.id, label: r.name }))}
-          value={repositoryIds}
-          onChange={setRepositoryIds}
-          clearable
-          searchable
-        />
-      </Group>
-      {mode === 'search' ? (
-        <SearchPanel repositoryIds={repositoryIds} />
-      ) : (
-        <AskPanel repositoryIds={repositoryIds} />
-      )}
+      <Card withBorder padding="md">
+        <Grid gap="xl">
+          <Grid.Col span={{ base: 12, lg: 7 }}>
+            <SearchPanel
+              filters={filters}
+              onFiltersChange={setFilters}
+              contextId={contextId}
+              selectedIds={new Set(context.data?.documents.map((d) => d.id))}
+            />
+          </Grid.Col>
+          <Grid.Col span={{ base: 12, lg: 5 }} style={sideBySide ? { borderLeft: SEPARATOR } : undefined}>
+            <Stack gap="lg" pl={sideBySide ? 'md' : undefined}>
+              {!sideBySide && <Divider />}
+              <ContextPanel
+                context={context.data}
+                contextId={contextId}
+                loading={context.isLoading}
+                onSelect={selectContext}
+              />
+              <Divider />
+              <AskPanel
+                context={context.data}
+                repositoryIds={repositoryScope(filters)}
+                filters={toApiFilters(filters)}
+              />
+            </Stack>
+          </Grid.Col>
+        </Grid>
+      </Card>
     </Stack>
   )
 }
 
-/** Left out, the API searches every repository the user may search (REQ-SRCH-1). */
-function scope(repositoryIds: string[]): string[] | undefined {
-  return repositoryIds.length > 0 ? repositoryIds : undefined
+interface SearchPanelProps {
+  filters: FilterState
+  onFiltersChange: (filters: FilterState) => void
+  contextId: string | null
+  selectedIds: ReadonlySet<string>
 }
 
 interface SubmittedSearch {
@@ -84,33 +128,53 @@ interface SubmittedSearch {
   filter: ApiFilter | null
 }
 
-function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
+function SearchPanel({ filters, onFiltersChange, contextId, selectedIds }: SearchPanelProps) {
+  const repositories = useRepositories()
   const [input, setInput] = useState('')
   const [builderOpen, setBuilderOpen] = useState(false)
   const [builder, setBuilder] = useState<GroupBlock>(() => newGroup('and'))
   const [submitted, setSubmitted] = useState<SubmittedSearch | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [page, setPage] = useState(1)
+  const [showFilters, setShowFilters] = useState(false)
+  const [knownUploaders, setKnownUploaders] = useState<Map<string, string>>(new Map())
+  const toggle = useToggleContextDocument(contextId)
+  const rangeError = dateRangeError(filters)
+  const apiFilters = useMemo(() => toApiFilters(filters), [filters])
 
   // The filter as it would be sent, recomputed on every change of the builder.
   const filter = useMemo(() => (builderOpen ? toApiFilter(builder) : null), [builderOpen, builder])
 
   const search = useQuery({
-    queryKey: ['search', submitted, repositoryIds, page],
-    enabled: submitted !== null,
+    queryKey: ['search', submitted, filters, page],
+    enabled: submitted !== null && rangeError === null,
+    placeholderData: keepPreviousData,
     queryFn: async () =>
       unwrap(
         await api.POST('/api/v1/search', {
           body: {
             query: submitted!.query ?? undefined,
             filter: submitted!.filter ?? undefined,
-            repository_ids: scope(repositoryIds),
+            repository_ids: repositoryScope(filters),
+            filters: apiFilters,
             offset: (page - 1) * PAGE_SIZE,
             limit: PAGE_SIZE,
           },
         }),
       ),
   })
+
+  // Uploaders of every result so far stay selectable, also when a filter hides their hits. Updated
+  // while rendering (guarded), so a new result needs no extra effect pass.
+  const uploaderFacets = search.data?.facets.uploaders
+  if (uploaderFacets?.some((f) => !knownUploaders.has(f.id))) {
+    setKnownUploaders(new Map([...knownUploaders, ...uploaderFacets.map((f) => [f.id, f.name] as const)]))
+  }
+
+  function changeFilters(next: FilterState) {
+    setPage(1)
+    onFiltersChange(next)
+  }
 
   function submit(event: React.FormEvent) {
     event.preventDefault()
@@ -125,9 +189,11 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
   }
 
   const totalPages = search.data ? Math.ceil(search.data.total / PAGE_SIZE) : 0
+  const activeFilters = activeFilterCount(filters)
 
   return (
     <Stack>
+      <Title order={4}>1 · Find candidates</Title>
       <form onSubmit={submit}>
         <Stack>
           <Group align="flex-end">
@@ -144,16 +210,25 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
               maxLength={MAX_TEXT}
               leftSection={<IconSearch size={16} />}
             />
+            <Button type="submit" loading={search.isFetching}>
+              Search
+            </Button>
             <Button
               variant={builderOpen ? 'light' : 'default'}
               leftSection={<IconFilter size={16} />}
               onClick={() => setBuilderOpen((open) => !open)}
               aria-expanded={builderOpen}
             >
-              Filter
+              Term filter
             </Button>
-            <Button type="submit" loading={search.isFetching}>
-              Search
+            <Button
+              variant={showFilters ? 'light' : 'default'}
+              leftSection={<IconAdjustmentsHorizontal size={16} />}
+              onClick={() => setShowFilters((shown) => !shown)}
+              aria-expanded={showFilters}
+              rightSection={activeFilters > 0 ? <Badge size="xs" circle>{activeFilters}</Badge> : undefined}
+            >
+              Filters
             </Button>
           </Group>
           {/* The builder's state lives here, so closing and reopening it keeps the blocks. */}
@@ -181,6 +256,16 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
         </Stack>
       </form>
 
+      <Collapse expanded={showFilters}>
+        <SearchFiltersPanel
+          value={filters}
+          onChange={changeFilters}
+          repositories={repositories.data?.items ?? []}
+          facets={search.data?.facets}
+          knownUploaders={knownUploaders}
+        />
+      </Collapse>
+
       {problem && <Alert color="orange">{problem}</Alert>}
       {search.isError && <Alert color="red">{errorMessage(search.error)}</Alert>}
 
@@ -189,12 +274,20 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
           <Group justify="space-between">
             <Text size="sm" c="dimmed">
               {search.data.total === 1 ? '1 document' : `${search.data.total} documents`}
+              {contextId === null && search.data.total > 0 && ' · choose or create a context to collect candidates'}
             </Text>
             {/* A search by filter only never runs the semantic part; that is not a fallback. */}
             {!search.data.semantic && submitted?.query != null && <KeywordOnlyBadge />}
           </Group>
           {search.data.items.map((hit) => (
-            <SearchHitCard key={hit.document_id} hit={hit} />
+            <SearchHitCard
+              key={hit.document_id}
+              hit={hit}
+              selected={selectedIds.has(hit.document_id)}
+              canSelect={contextId !== null}
+              busy={toggle.isPending && toggle.variables?.documentId === hit.document_id}
+              onToggle={(selected) => toggle.mutate({ documentId: hit.document_id, selected })}
+            />
           ))}
           {totalPages > 1 && <Pagination total={totalPages} value={page} onChange={setPage} />}
         </>
@@ -203,19 +296,19 @@ function SearchPanel({ repositoryIds }: { repositoryIds: string[] }) {
   )
 }
 
-function KeywordOnlyBadge() {
-  return (
-    <Badge color="yellow" variant="light" leftSection={<IconAlertTriangle size={12} />}>
-      Keyword matching only; semantic search is unavailable
-    </Badge>
-  )
+interface SearchHitCardProps {
+  hit: SearchHit
+  selected: boolean
+  canSelect: boolean
+  busy: boolean
+  onToggle: (selected: boolean) => void
 }
 
-function SearchHitCard({ hit }: { hit: SearchHit }) {
+function SearchHitCard({ hit, selected, canSelect, busy, onToggle }: SearchHitCardProps) {
   return (
-    <Card withBorder padding="md">
+    <Card withBorder padding="sm" bg={selected ? 'var(--mantine-primary-color-light)' : undefined}>
       <Group justify="space-between" wrap="nowrap" align="flex-start">
-        <Stack gap={4}>
+        <Stack gap={4} style={{ minWidth: 0 }}>
           <Anchor component={Link} to={documentViewerPath(hit.document_id, hit.page)} fw={600}>
             <Group gap={6} wrap="nowrap">
               <IconFileText size={18} />
@@ -223,104 +316,25 @@ function SearchHitCard({ hit }: { hit: SearchHit }) {
             </Group>
           </Anchor>
           <Text size="xs" c="dimmed">
-            {hit.repository_name} · page {hit.page}
+            {hit.repository_name} · page {hit.page} · {hit.uploader.username} · {formatDate(hit.uploaded_at)}
           </Text>
         </Stack>
+        {canSelect && (
+          <Button
+            size="xs"
+            variant={selected ? 'filled' : 'light'}
+            leftSection={selected ? <IconCheck size={14} /> : <IconPlus size={14} />}
+            loading={busy}
+            onClick={() => onToggle(!selected)}
+          >
+            {selected ? 'In context' : 'Add to context'}
+          </Button>
+        )}
       </Group>
       {/* Document text is rendered as text, never as HTML (ADR-0013). */}
       <Text size="sm" mt="xs" style={{ whiteSpace: 'pre-wrap' }}>
         {hit.excerpt}
       </Text>
-    </Card>
-  )
-}
-
-function AskPanel({ repositoryIds }: { repositoryIds: string[] }) {
-  const [question, setQuestion] = useState('')
-  const ask = useMutation({
-    mutationFn: async (text: string) =>
-      unwrap(
-        await api.POST('/api/v1/answers', {
-          body: { question: text, repository_ids: scope(repositoryIds) },
-        }),
-      ),
-  })
-
-  function submit(event: React.FormEvent) {
-    event.preventDefault()
-    const trimmed = question.trim()
-    if (trimmed !== '') ask.mutate(trimmed)
-  }
-
-  return (
-    <Stack>
-      <form onSubmit={submit}>
-        <Stack>
-          <Textarea
-            label="Question"
-            placeholder="Ask in German or English; the answer cites the pages it is based on"
-            value={question}
-            onChange={(event) => setQuestion(event.currentTarget.value)}
-            maxLength={MAX_TEXT}
-            autosize
-            minRows={2}
-          />
-          <Group>
-            <Button type="submit" loading={ask.isPending} leftSection={<IconMessageQuestion size={16} />}>
-              Ask
-            </Button>
-            {ask.isPending && (
-              <Group gap="xs">
-                <Loader size="xs" />
-                <Text size="sm" c="dimmed">
-                  Generating the answer can take up to a minute.
-                </Text>
-              </Group>
-            )}
-          </Group>
-        </Stack>
-      </form>
-
-      {ask.isError && <Alert color="red">{errorMessage(ask.error)}</Alert>}
-      {ask.data && <AnswerCard answer={ask.data} />}
-    </Stack>
-  )
-}
-
-function AnswerCard({ answer }: { answer: AnswerResponse }) {
-  return (
-    <Card withBorder padding="md">
-      <Stack>
-        {!answer.semantic && <KeywordOnlyBadge />}
-        {answer.answered ? (
-          <Text style={{ whiteSpace: 'pre-wrap' }}>{answer.answer}</Text>
-        ) : (
-          <Alert color="gray" title="No answer">
-            {answer.message ?? 'The documents you can access do not contain an answer to this question.'}
-          </Alert>
-        )}
-        {answer.sources.length > 0 && (
-          <Stack gap={4}>
-            <Text size="sm" fw={600}>
-              Sources
-            </Text>
-            {answer.sources.map((source) => (
-              <Group key={source.number} gap="xs" wrap="nowrap">
-                <Badge variant={source.cited ? 'filled' : 'outline'} size="sm" w={36}>
-                  {source.number}
-                </Badge>
-                <Anchor component={Link} to={documentViewerPath(source.document_id, source.page)} size="sm">
-                  {source.document_name}, page {source.page}
-                </Anchor>
-                <Text size="xs" c="dimmed">
-                  {source.repository_name}
-                  {source.cited ? '' : ' · not cited'}
-                </Text>
-              </Group>
-            ))}
-          </Stack>
-        )}
-      </Stack>
     </Card>
   )
 }
