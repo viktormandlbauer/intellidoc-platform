@@ -1,9 +1,11 @@
-import { Alert, Anchor, Badge, Card, Group, Loader, Stack, Text } from '@mantine/core'
+import { Alert, Anchor, Badge, Card, Group, Loader, Stack, Text, Tooltip } from '@mantine/core'
 import { IconAlertTriangle, IconSearch } from '@tabler/icons-react'
+import { Fragment } from 'react'
 import { Link } from 'react-router'
 import type { AnswerResponse, AnswerSource } from '../api/client'
 import type { AnswerStart } from '../api/stream'
 import { documentViewerPath } from '../paths'
+import { answerParts, groupSources } from '../search/citations'
 
 export function KeywordOnlyBadge() {
   return (
@@ -52,9 +54,11 @@ export function AnswerCard({ question, answer, streaming }: AnswerCardProps) {
         )}
         {!semantic && <KeywordOnlyBadge />}
         {answer === undefined ? (
-          <StreamingText streaming={streaming} />
+          <StreamingText streaming={streaming} sources={sources} />
         ) : answer.answered ? (
-          <Text style={{ whiteSpace: 'pre-wrap' }}>{answer.answer}</Text>
+          <Text style={{ whiteSpace: 'pre-wrap' }}>
+            <AnswerText text={answer.answer ?? ''} sources={sources} />
+          </Text>
         ) : (
           <Alert color="gray" title="No answer">
             {answer.message ?? 'The documents do not contain an answer to this question.'}
@@ -66,7 +70,7 @@ export function AnswerCard({ question, answer, streaming }: AnswerCardProps) {
   )
 }
 
-function StreamingText({ streaming }: { streaming?: StreamingAnswer }) {
+function StreamingText({ streaming, sources }: { streaming?: StreamingAnswer; sources: AnswerSource[] }) {
   if (streaming?.start === undefined) {
     return (
       <Group gap="xs">
@@ -89,30 +93,73 @@ function StreamingText({ streaming }: { streaming?: StreamingAnswer }) {
   }
   return (
     <Text style={{ whiteSpace: 'pre-wrap' }} aria-live="polite" aria-busy>
-      {streaming.text}
+      <AnswerText text={streaming.text} sources={sources} />
       <Loader size={10} type="dots" ml={6} display="inline-block" />
     </Text>
   )
 }
 
-/** Before the answer is final, no source is marked cited or uncited yet. */
+/**
+ * The answer with each citation marker `[n]` linked to the page of source n; a marker that names
+ * no source stays text. Rendered as text and links, never as HTML (ADR-0013).
+ */
+function AnswerText({ text, sources }: { text: string; sources: AnswerSource[] }) {
+  const byNumber = new Map(sources.map((source) => [source.number, source]))
+  return answerParts(text, new Set(byNumber.keys())).map((part, index) =>
+    part.kind === 'text' ? (
+      <Fragment key={index}>{part.text}</Fragment>
+    ) : (
+      <Fragment key={index}>
+        [
+        {part.numbers.map((number, position) => {
+          const source = byNumber.get(number)!
+          return (
+            <Fragment key={number}>
+              {position > 0 && ', '}
+              <Tooltip label={`${source.document_name}, page ${source.page}`} withinPortal>
+                <Anchor
+                  component={Link}
+                  to={documentViewerPath(source.document_id, source.page)}
+                  fw={600}
+                  aria-label={`Source ${number}: ${source.document_name}, page ${source.page}`}
+                >
+                  {number}
+                </Anchor>
+              </Tooltip>
+            </Fragment>
+          )
+        })}
+        ]
+      </Fragment>
+    ),
+  )
+}
+
+/**
+ * One row per page, with every number the answer can cite it by. Before the answer is final, no
+ * page is marked cited or uncited yet.
+ */
 function SourceList({ sources, final }: { sources: AnswerSource[]; final: boolean }) {
   return (
     <Stack gap={4}>
       <Text size="sm" fw={600}>
         Sources
       </Text>
-      {sources.map((source) => (
-        <Group key={source.number} gap="xs" wrap="nowrap">
-          <Badge variant={source.cited || !final ? 'filled' : 'outline'} size="sm" w={36}>
-            {source.number}
-          </Badge>
-          <Anchor component={Link} to={documentViewerPath(source.document_id, source.page)} size="sm">
-            {source.document_name}, page {source.page}
+      {groupSources(sources).map((group) => (
+        <Group key={group.numbers[0]} gap="xs" wrap="nowrap">
+          <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+            {group.numbers.map((number) => (
+              <Badge key={number} variant={group.cited || !final ? 'filled' : 'outline'} size="sm" circle>
+                {number}
+              </Badge>
+            ))}
+          </Group>
+          <Anchor component={Link} to={documentViewerPath(group.document_id, group.page)} size="sm">
+            {group.document_name}, page {group.page}
           </Anchor>
           <Text size="xs" c="dimmed">
-            {source.repository_name}
-            {final && !source.cited ? ' · not cited' : ''}
+            {group.repository_name}
+            {final && !group.cited ? ' · not cited' : ''}
           </Text>
         </Group>
       ))}

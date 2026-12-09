@@ -32,7 +32,7 @@ import { Link, useSearchParams } from 'react-router'
 import { api, errorMessage, unwrap, type SearchHit } from '../api/client'
 import { useContextDetails, useRepositories, useSearchableTemplates } from '../api/queries'
 import { KeywordOnlyBadge } from '../components/AnswerCard'
-import { AskPanel, ContextPanel } from '../components/ContextPanel'
+import { AskPanel, ContextPanel, type FoundDocuments } from '../components/ContextPanel'
 import { FieldFiltersPanel } from '../components/FieldFiltersPanel'
 import { QueryBuilder } from '../components/QueryBuilder'
 import { SearchFiltersPanel } from '../components/SearchFiltersPanel'
@@ -65,6 +65,7 @@ export function FindPage() {
   const contextId = params.get(CONTEXT_PARAM)
   const context = useContextDetails(contextId)
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS)
+  const [found, setFound] = useState<FoundDocuments | null>(null)
   // The three steps share one card: side by side from lg, stacked below, split by a line either way.
   const sideBySide = useMatches({ base: false, lg: true })
 
@@ -95,6 +96,7 @@ export function FindPage() {
             <SearchPanel
               filters={filters}
               onFiltersChange={setFilters}
+              onFound={setFound}
               contextId={contextId}
               selectedIds={new Set(context.data?.documents.map((d) => d.id))}
               selectedPassageIds={new Set(context.data?.passages.map((p) => p.id))}
@@ -116,6 +118,8 @@ export function FindPage() {
                 context={context.data}
                 repositoryIds={repositoryScope(filters)}
                 filters={toApiFilters(filters)}
+                filtered={activeFilterCount(filters) > 0}
+                found={found}
               />
             </Stack>
           </Grid.Col>
@@ -128,6 +132,8 @@ export function FindPage() {
 interface SearchPanelProps {
   filters: FilterState
   onFiltersChange: (filters: FilterState) => void
+  /** Called with the current search and its number of hits, or null when no search is shown. */
+  onFound: (found: FoundDocuments | null) => void
   contextId: string | null
   selectedIds: ReadonlySet<string>
   selectedPassageIds: ReadonlySet<string>
@@ -138,7 +144,14 @@ interface SubmittedSearch {
   filter: ApiFilter | null
 }
 
-function SearchPanel({ filters, onFiltersChange, contextId, selectedIds, selectedPassageIds }: SearchPanelProps) {
+function SearchPanel({
+  filters,
+  onFiltersChange,
+  onFound,
+  contextId,
+  selectedIds,
+  selectedPassageIds,
+}: SearchPanelProps) {
   const repositories = useRepositories()
   const [input, setInput] = useState('')
   const [builderOpen, setBuilderOpen] = useState(false)
@@ -162,29 +175,44 @@ function SearchPanel({ filters, onFiltersChange, contextId, selectedIds, selecte
   // The filter as it would be sent, recomputed on every change of the builder.
   const filter = useMemo(() => (builderOpen ? toApiFilter(builder) : null), [builderOpen, builder])
 
+  // The search as it is sent, without the page; null while there is nothing to search for.
+  const request = useMemo<FoundDocuments['request'] | null>(
+    () =>
+      submitted === null ||
+      rangeError !== null ||
+      // A search by field conditions only stops when they are removed (REQ-SRCH-10).
+      (submitted.query === null && submitted.filter === null && !hasConditions)
+        ? null
+        : {
+            query: submitted.query ?? undefined,
+            filter: submitted.filter ?? undefined,
+            repository_ids: repositoryScope(filters),
+            filters: apiFilters,
+            ...apiFields,
+          },
+    [submitted, rangeError, hasConditions, filters, apiFilters, apiFields],
+  )
+
   const search = useQuery({
-    queryKey: ['search', submitted, filters, apiFields, page],
-    // A search by field conditions only stops when they are removed (REQ-SRCH-10).
-    enabled:
-      submitted !== null &&
-      rangeError === null &&
-      (submitted.query !== null || submitted.filter !== null || hasConditions),
+    queryKey: ['search', request, page],
+    enabled: request !== null,
     placeholderData: keepPreviousData,
     queryFn: async () =>
       unwrap(
         await api.POST('/api/v1/search', {
-          body: {
-            query: submitted!.query ?? undefined,
-            filter: submitted!.filter ?? undefined,
-            repository_ids: repositoryScope(filters),
-            filters: apiFilters,
-            ...apiFields,
-            offset: (page - 1) * PAGE_SIZE,
-            limit: PAGE_SIZE,
-          },
+          body: { ...request!, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
         }),
       ),
   })
+
+  // The Ask panel answers from the documents found unless the user widens it (ADR-0017).
+  // While the next result loads, the last one is kept: its request and total belong together.
+  const settled = search.isPlaceholderData ? undefined : search.data
+  useEffect(() => {
+    if (request === null) onFound(null)
+    else if (settled !== undefined) onFound({ request, total: settled.total })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request, settled?.total, onFound])
 
   // Uploaders of every result so far stay selectable, also when a filter hides their hits. Updated
   // while rendering (guarded), so a new result needs no extra effect pass.

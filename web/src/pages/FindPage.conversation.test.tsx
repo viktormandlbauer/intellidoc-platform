@@ -71,6 +71,11 @@ function answer(text: string, searchQuestion: string | null) {
   }
 }
 
+/** Matches a paragraph by its whole text, also when citations inside it are links. */
+function paragraph(text: string) {
+  return (_: string, element: Element | null) => element?.tagName === 'P' && element.textContent === text
+}
+
 interface Call {
   method: string
   path: string
@@ -113,6 +118,12 @@ function renderPage(route = '/', initial: typeof CONTEXT = CONTEXT) {
           ['delta', { text: first }],
           ['delta', { text: ' ' + second }],
           ['done', answer(final, searched)],
+        )
+      }
+      if (path === '/api/v1/answers/stream') {
+        return sse(
+          ['start', { sources: [SOURCE], semantic: true, search_question: null }],
+          ['done', answer('Drei Monate [1].', null)],
         )
       }
       if (path === '/api/v1/contexts') {
@@ -179,10 +190,15 @@ test('answers stream in and a follow-up sends the conversation', async () => {
   const box = screen.getByPlaceholderText('Ask in German or English')
   await user.type(box, 'Wie lang ist die Kündigungsfrist?')
   await user.click(screen.getByRole('button', { name: 'Ask' }))
-  expect(await screen.findByText('Drei Monate [1].')).toBeInTheDocument()
+  expect(await screen.findByText(paragraph('Drei Monate [1].'))).toBeInTheDocument()
+  // The citation links to the page of its source.
+  expect(screen.getByRole('link', { name: 'Source 1: Rahmenvertrag.pdf, page 2' })).toHaveAttribute(
+    'href',
+    '/documents/d1?page=2',
+  )
 
   await user.type(screen.getByPlaceholderText(/follow-up question/), 'Und zu welchem Termin?{Enter}')
-  expect(await screen.findByText('Zum Quartalsende [1].')).toBeInTheDocument()
+  expect(await screen.findByText(paragraph('Zum Quartalsende [1].'))).toBeInTheDocument()
   expect(screen.getByText('Searched as: Wie lang ist die Kündigungsfrist im Rahmenvertrag?')).toBeInTheDocument()
 
   const asks = calls.filter((c) => c.path === '/api/v1/contexts/c1/answers/stream')
@@ -196,5 +212,32 @@ test('answers stream in and a follow-up sends the conversation', async () => {
 
   // A new conversation forgets the earlier questions.
   await user.click(screen.getByRole('button', { name: 'New conversation' }))
-  expect(screen.queryByText('Drei Monate [1].')).not.toBeInTheDocument()
+  expect(screen.queryByText(paragraph('Drei Monate [1].'))).not.toBeInTheDocument()
+})
+
+test('without a context, a question is about the documents found unless the user widens it', async () => {
+  const user = userEvent.setup()
+  const calls = renderPage('/')
+  expect(await screen.findByText(/Search first to ask about only the documents found/)).toBeInTheDocument()
+
+  await user.type(screen.getByLabelText('Search'), 'Kündigungsfrist')
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+  expect(await screen.findByText('the document found')).toBeInTheDocument()
+
+  const box = screen.getByPlaceholderText('Ask in German or English')
+  await user.type(box, 'Wie lang ist die Kündigungsfrist?{Enter}')
+  expect(await screen.findByText(paragraph('Drei Monate [1].'))).toBeInTheDocument()
+
+  // The documents found are looked up once more, best-ranked first, and sent as a document filter.
+  const lookup = calls.filter((c) => c.path === '/api/v1/search').at(-1)!.body as Record<string, unknown>
+  expect(lookup).toMatchObject({ query: 'Kündigungsfrist', offset: 0, limit: 100 })
+  let asks = calls.filter((c) => c.path === '/api/v1/answers/stream')
+  expect(asks.at(-1)!.body).toMatchObject({ filters: { document_ids: ['d1'] } })
+
+  await user.click(screen.getByText('All documents'))
+  expect(screen.getByText('all documents you can search')).toBeInTheDocument()
+  await user.type(screen.getByPlaceholderText(/follow-up question/), 'Und wo steht das?{Enter}')
+  await screen.findAllByText(paragraph('Drei Monate [1].')).then((found) => expect(found).toHaveLength(2))
+  asks = calls.filter((c) => c.path === '/api/v1/answers/stream')
+  expect((asks.at(-1)!.body as { filters: object }).filters).not.toHaveProperty('document_ids')
 })
