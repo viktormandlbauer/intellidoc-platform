@@ -441,6 +441,13 @@ class FieldValueResponse(BaseModel):
     value: str = Field(description=_VALUE_DESCRIPTION)
     page: int | None = Field(description="Page the value was found on, if the model named one")
     manual: bool = Field(description="Set by a user; kept when the document is extracted again")
+    source_text: str | None = Field(
+        description=(
+            "The value as it is written on its page, for highlighting it in the document; "
+            "none for manual values and values whose text the model did not quote exactly"
+        ),
+        examples=["1.190,00 €"],
+    )
 
     @classmethod
     def from_value(cls, value: FieldValue, label: str) -> "FieldValueResponse":
@@ -451,6 +458,7 @@ class FieldValueResponse(BaseModel):
             value=format_value(value.value),
             page=value.page,
             manual=value.manual,
+            source_text=value.source_text,
         )
 
 

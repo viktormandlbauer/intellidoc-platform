@@ -347,6 +347,8 @@ field_values = Table(
     Column("value_date", Date, nullable=True),
     Column("page", Integer, nullable=True),
     Column("manual", Boolean, nullable=False),
+    # The value as written in the document, for highlighting (ADR-0019, rule 5).
+    Column("source_text", Text, nullable=True),
     CheckConstraint(f"field_type IN {FIELD_TYPES!r}", name="field_type"),
     CheckConstraint(
         "num_nonnulls(value_text, value_number, value_date) = 1"

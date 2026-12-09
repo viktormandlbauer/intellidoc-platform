@@ -5653,6 +5653,21 @@
             "type": "boolean",
             "title": "Manual",
             "description": "Set by a user; kept when the document is extracted again"
+          },
+          "source_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Text",
+            "description": "The value as it is written on its page, for highlighting it in the document; none for manual values and values whose text the model did not quote exactly",
+            "examples": [
+              "1.190,00 €"
+            ]
           }
         },
         "type": "object",
@@ -5662,7 +5677,8 @@
           "type",
           "value",
           "page",
-          "manual"
+          "manual",
+          "source_text"
         ],
         "title": "FieldValueResponse"
       },

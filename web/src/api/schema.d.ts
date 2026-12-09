@@ -1445,6 +1445,12 @@ export interface components {
              * @description Set by a user; kept when the document is extracted again
              */
             manual: boolean;
+            /**
+             * Source Text
+             * @description The value as it is written on its page, for highlighting it in the document; none for manual values and values whose text the model did not quote exactly
+             * @example 1.190,00 €
+             */
+            source_text: string | null;
         };
         /** FieldValueUpdate */
         FieldValueUpdate: {

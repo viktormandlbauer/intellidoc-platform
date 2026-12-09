@@ -107,7 +107,7 @@ def _document(unit_of_work: UnitOfWorkFactory, repository: Repository, uploader:
 
 
 VALUES = [
-    FieldValue("number", FieldType.TEXT, "RE-1", page=1),
+    FieldValue("number", FieldType.TEXT, "RE-1", page=1, source_text="RE 1"),
     FieldValue("total", FieldType.NUMBER, Decimal("1190.50"), page=2, manual=True),
     FieldValue("issued", FieldType.DATE, date(2024, 3, 1)),
     FieldValue("vendor", FieldType.CHOICE, "B", page=1),

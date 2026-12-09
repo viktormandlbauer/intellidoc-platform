@@ -2,16 +2,22 @@ import { Alert, Anchor, Button, Center, Group, Loader, Pagination, Paper, Stack,
 import { useElementSize } from '@mantine/hooks'
 import { IconArrowLeft, IconDownload } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useCallback, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { errorMessage, fetchDocumentContent } from '../api/client'
-import { useDocument } from '../api/queries'
+import { useDocument, useDocumentFields } from '../api/queries'
 import { DocumentFieldsPanel } from '../components/DocumentFieldsPanel'
 import { StatusBadge } from '../components/StatusBadge'
+import { findMarks, renderTextItem, type Highlight, type Mark } from '../extraction/highlights'
+import styles from './DocumentViewerPage.module.css'
 
 // pdf.js parses in a worker bundled with the app, so no script is loaded from another origin.
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
+
+type CustomTextRenderer = NonNullable<ComponentProps<typeof Page>['customTextRenderer']>
+
+const MARK_CLASSES = { mark: styles.mark, active: styles.active }
 
 function saveBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob)
@@ -26,10 +32,14 @@ export function DocumentViewerPage() {
   const { documentId = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedPage = Number(searchParams.get('page') ?? '1')
+  const activeField = searchParams.get('field')
   const [pageCount, setPageCount] = useState<number | null>(null)
+  const [pageText, setPageText] = useState<{ page: number; items: readonly object[] } | null>(null)
   const { ref, width } = useElementSize()
+  const pageRef = useRef<HTMLDivElement>(null)
 
   const info = useDocument(documentId)
+  const fields = useDocumentFields(documentId, info.data?.status)
   // The original is fetched with the bearer token; a plain link could not send it (ADR-0013).
   const content = useQuery({
     queryKey: ['documents', documentId, 'content'],
@@ -42,9 +52,39 @@ export function DocumentViewerPage() {
       ? Math.min(requestedPage, pageCount ?? requestedPage)
       : 1
 
-  function goTo(newPage: number) {
-    setSearchParams({ page: String(newPage) }, { replace: true })
+  function goTo(newPage: number, field?: string) {
+    setSearchParams(field ? { page: String(newPage), field } : { page: String(newPage) }, { replace: true })
   }
+
+  // The extracted values written on this page, the selected field first (ADR-0019, rule 5).
+  const highlights = useMemo<Highlight[]>(
+    () =>
+      (fields.data?.values ?? [])
+        .filter((v) => v.page === page && v.source_text)
+        .map((v) => ({ key: v.key, label: v.label, text: v.source_text! }))
+        .sort((a, b) => Number(b.key === activeField) - Number(a.key === activeField)),
+    [fields.data, page, activeField],
+  )
+  const marks = useMemo(
+    () => (pageText?.page === page ? findMarks(pageText.items, highlights) : new Map<number, Mark[]>()),
+    [pageText, page, highlights],
+  )
+  const renderText = useCallback<CustomTextRenderer>(
+    ({ str, itemIndex }) => renderTextItem(str, marks.get(itemIndex), activeField, MARK_CLASSES),
+    [marks, activeField],
+  )
+  // Scroll the selected value into view once per page and field, not on every re-render.
+  const scrolledTo = useRef<string | null>(null)
+  const scrollToActive = useCallback(() => {
+    const mark = pageRef.current?.querySelector('mark[data-active]')
+    const target = `${page}:${activeField}`
+    if (mark && scrolledTo.current !== target) {
+      scrolledTo.current = target
+      mark.scrollIntoView({ block: 'center' })
+    }
+  }, [page, activeField])
+  const activeValue = fields.data?.values.find((v) => v.key === activeField && v.page === page)
+  const activeMarked = activeField !== null && [...marks.values()].some((m) => m.some((x) => x.key === activeField))
 
   const error = info.error ?? content.error
 
@@ -86,8 +126,15 @@ export function DocumentViewerPage() {
 
       {pageCount !== null && pageCount > 1 && (
         <Group justify="center">
-          <Pagination total={pageCount} value={page} onChange={goTo} siblings={2} />
+          <Pagination total={pageCount} value={page} onChange={(newPage) => goTo(newPage)} siblings={2} />
         </Group>
+      )}
+
+      {activeValue && pageText?.page === page && !activeMarked && (
+        <Text size="sm" c="dimmed">
+          “{activeValue.label}” is not marked on this page: the value was set by hand, or its text could not be found
+          in the page’s text, as in scanned pages.
+        </Text>
       )}
 
       <Paper withBorder ref={ref} p={0} style={{ overflow: 'hidden' }}>
@@ -111,7 +158,14 @@ export function DocumentViewerPage() {
               </Alert>
             }
           >
-            <Page pageNumber={page} width={width > 0 ? width : undefined} />
+            <Page
+              inputRef={pageRef}
+              pageNumber={page}
+              width={width > 0 ? width : undefined}
+              onGetTextSuccess={({ items }) => setPageText({ page, items })}
+              customTextRenderer={renderText}
+              onRenderTextLayerSuccess={scrollToActive}
+            />
           </Document>
         )}
       </Paper>

@@ -46,7 +46,7 @@ const NO_TEMPLATE = ''
 
 interface Props {
   document: DocumentInfo
-  onGoToPage: (page: number) => void
+  onGoToPage: (page: number, field?: string) => void
 }
 
 /** A document's template, extraction status and values (US-21, US-22, REQ-EXT-7..9). */
@@ -192,7 +192,7 @@ interface FieldRowProps {
   spec: TemplateField
   value: DocumentFields['values'][number] | undefined
   canChange: boolean
-  onGoToPage: (page: number) => void
+  onGoToPage: (page: number, field?: string) => void
   onSaved: (data: DocumentFields) => void
 }
 
@@ -232,7 +232,7 @@ function FieldRow({ documentId, spec, value, canChange, onGoToPage, onSaved }: F
               </Badge>
             )}
             {value?.page != null && (
-              <Anchor size="xs" component="button" type="button" onClick={() => onGoToPage(value.page!)}>
+              <Anchor size="xs" component="button" type="button" onClick={() => onGoToPage(value.page!, spec.key)}>
                 page {value.page}
               </Anchor>
             )}
