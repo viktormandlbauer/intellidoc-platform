@@ -13,7 +13,7 @@ sweep and a status for the dead-letter consumer.
 import json
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -39,6 +39,8 @@ FIELD_INSTRUCTION_MAX_LENGTH = 500
 FIELD_MAX_CHOICES = 50
 CHOICE_MAX_LENGTH = 100
 TEXT_VALUE_MAX_LENGTH = 1000
+SOURCE_TEXT_MAX_LENGTH = 100
+"""Characters of the text a value is written as in the document; longer quotes are dropped."""
 NUMBER_MAX_DIGITS = 18
 """Digits before the decimal point; larger numbers are not stored (``numeric`` has room)."""
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -190,13 +192,18 @@ class Template:
 
 @dataclass(frozen=True)
 class FieldValue:
-    """The value of one field of a document (ERD ``FIELD_VALUE``)."""
+    """The value of one field of a document (ERD ``FIELD_VALUE``).
+
+    ``source_text`` is the value as it is written on ``page``, so a viewer can highlight it
+    (ADR-0019, rule 5); a manual value has none.
+    """
 
     key: str
     type: FieldType
     value: Value
     page: int | None = None
     manual: bool = False
+    source_text: str | None = None
 
 
 def _decimal(raw: object) -> Decimal | None:
@@ -315,17 +322,20 @@ class PageText:
 
 @dataclass(frozen=True)
 class ExtractionRequest:
-    """What is sent to the model: the prompt, the JSON schema of the answer, the pages sent."""
+    """What is sent to the model: the prompt, the JSON schema of the answer, and per page sent
+    the text sent."""
 
     prompt: Prompt
     schema: dict[str, Any]
-    pages: frozenset[int]
+    pages: Mapping[int, str]
 
 
 _SYSTEM = (
     "You extract data from a document for a form. You get the form's fields and the beginning "
-    "of the document, split into pages. For every field, give the value the document states "
-    "and the page it is on. Use null for the value and the page if the document does not "
+    "of the document, split into pages. For every field, give the source, the value the "
+    "document states and the page it is on. The source is the shortest text that states the "
+    "value, copied exactly as it is written in the document, such as 1.190,00 € or "
+    "1. März 2024. Use null for the source, the value and the page if the document does not "
     "state it; never guess or compute a value. Write numbers as plain numbers with a dot as "
     "decimal separator and no currency or thousands separators, dates as YYYY-MM-DD, and for "
     "choice fields exactly one of the given choices. Answer with the JSON object only."
@@ -357,17 +367,26 @@ def _value_schema(spec: TemplateField) -> dict[str, Any]:
 
 
 def response_schema(template: Template) -> dict[str, Any]:
-    """The JSON schema of the model's answer: per field key, its value and page."""
+    """The JSON schema of the model's answer: per field key, its source text, value and page.
+
+    The source comes first, so the model copies the text before it converts it to the value.
+    """
     return {
         "type": "object",
         "properties": {
             f.key: {
                 "type": "object",
                 "properties": {
+                    "source": {
+                        "anyOf": [
+                            {"type": "string", "maxLength": SOURCE_TEXT_MAX_LENGTH},
+                            {"type": "null"},
+                        ]
+                    },
                     "value": _value_schema(f),
                     "page": {"type": ["integer", "null"]},
                 },
-                "required": ["value", "page"],
+                "required": ["source", "value", "page"],
                 "additionalProperties": False,
             }
             for f in template.fields
@@ -392,14 +411,14 @@ def extraction_request(
             line += f". {f.instruction}"
         field_lines.append(line)
     parts: list[str] = []
-    sent: set[int] = set()
+    sent: dict[int, str] = {}
     remaining = text_budget
     for page in pages:
         if remaining <= 0:
             break
         text = page.text[:remaining]
         remaining -= len(text)
-        sent.add(page.page)
+        sent[page.page] = text
         parts.append(f"[Page {page.page}]\n{text}")
     description = f"\n{template.description}" if template.description else ""
     user = (
@@ -411,7 +430,7 @@ def extraction_request(
     return ExtractionRequest(
         prompt=Prompt(system=_SYSTEM, user=user, passages=()),
         schema=response_schema(template),
-        pages=frozenset(sent),
+        pages=sent,
     )
 
 
@@ -419,9 +438,39 @@ class InvalidModelResponse(Exception):
     """The model's answer is not a JSON object."""
 
 
-def parse_response(template: Template, content: str, pages: frozenset[int]) -> list[FieldValue]:
+def _squashed(text: str) -> str:
+    """``text`` without whitespace and case: line breaks and spaces differ between the chunk
+    text the model quotes and the text layer of the PDF."""
+    return "".join(text.split()).casefold()
+
+
+def _source_text(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = " ".join(raw.split())
+    if not text or len(text) > SOURCE_TEXT_MAX_LENGTH:
+        return None
+    return text
+
+
+def _locate(
+    source: str, page: int | None, pages: Mapping[int, str]
+) -> tuple[int | None, str | None]:
+    """The page the source is on, preferring the model's page, and the source; the source is
+    dropped if it is not in the text sent, so it cannot be made up."""
+    needle = _squashed(source)
+    candidates = [page] if page is not None else []
+    candidates += [p for p in sorted(pages) if p != page]
+    for candidate in candidates:
+        if needle in _squashed(pages[candidate]):
+            return candidate, source
+    return page, None
+
+
+def parse_response(template: Template, content: str, pages: Mapping[int, str]) -> list[FieldValue]:
     """The values of the model's answer, each converted to its type; a value that does not fit
-    is left out, a page that was not sent is dropped (ADR-0019, rule 5)."""
+    is left out, a page that was not sent is dropped, and a source text is kept only if it is
+    in the text sent, with the page it is on (ADR-0019, rule 5)."""
     try:
         data = json.loads(content)
     except ValueError:
@@ -431,15 +480,19 @@ def parse_response(template: Template, content: str, pages: frozenset[int]) -> l
     values = []
     for spec in template.fields:
         item = data.get(spec.key)
-        raw, page = (
-            (item.get("value"), item.get("page")) if isinstance(item, dict) else (item, None)
+        raw, page, source = (
+            (item.get("value"), item.get("page"), _source_text(item.get("source")))
+            if isinstance(item, dict)
+            else (item, None, None)
         )
         value = convert(spec, raw)
         if value is None:
             continue
         if isinstance(page, bool) or not isinstance(page, int) or page not in pages:
             page = None
-        values.append(FieldValue(spec.key, spec.type, value, page))
+        if source is not None:
+            page, source = _locate(source, page, pages)
+        values.append(FieldValue(spec.key, spec.type, value, page, source_text=source))
     return values
 
 

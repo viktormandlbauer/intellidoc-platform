@@ -1,0 +1,12 @@
+/* Extracted values in the PDF's text layer: its text is transparent, so only the background
+   shows over the rendered page; the active field is the one whose page link was followed. */
+.mark {
+  color: transparent;
+  background-color: color-mix(in srgb, var(--mantine-color-yellow-4) 35%, transparent);
+  border-radius: 2px;
+}
+
+.active {
+  background-color: color-mix(in srgb, var(--mantine-color-orange-5) 45%, transparent);
+  outline: 2px solid var(--mantine-color-orange-6);
+}

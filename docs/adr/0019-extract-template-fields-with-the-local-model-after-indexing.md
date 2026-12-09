@@ -55,12 +55,15 @@ Rules:
 4. **Model call.**
    An `ExtractionModel` port sends one chat completion per document to the **local** model's OpenAI-compatible endpoint, never to the external provider of [ADR-0010](0010-generate-answers-locally-with-opt-in-external-provider.md).
    The prompt holds the template's field labels, types, choices and instructions, and the document's text chunks in order with page markers, cut to a configurable character budget (default 10,000 characters, the first pages).
-   `response_format` carries a JSON schema with, per field key, an object of `value` (string, number, `YYYY-MM-DD` date or one of the choices, or null) and `page` (integer or null), so llama.cpp's grammar sampling produces parseable output.
+   `response_format` carries a JSON schema with, per field key, an object of `source` (the shortest text that states the value, copied as written, at most 100 characters, or null), `value` (string, number, `YYYY-MM-DD` date or one of the choices, or null) and `page` (integer or null), so llama.cpp's grammar sampling produces parseable output.
+   The source comes first, so the model copies the text before converting it.
    The timeout per document is configurable (default 5 minutes) and counts against the extraction lease.
 5. **Validation.**
    The domain converts each value to its field type (text: trimmed, at most 1,000 characters; number: decimal; date: calendar date; choice: one of the choices, compared case-insensitively) and keeps the page only if it is one of the pages sent; a value that does not fit is stored as empty (REQ-EXT-6).
+   The source text is kept only if it occurs in the text sent, compared without whitespace and case, so it cannot be made up; the value's page becomes the page it occurs on, the model's page first.
+   The PDF viewer marks each value's source text in the text layer of its page with the same comparison; values set manually have none, and scanned pages without a text layer show no marks.
 6. **Values.**
-   One row per document and field key holds the template ID, the field type, exactly one of `value_text`, `value_number` (numeric) and `value_date`, the page and whether it was set manually.
+   One row per document and field key holds the template ID, the field type, exactly one of `value_text`, `value_number` (numeric) and `value_date`, the page, the source text and whether it was set manually.
    A successful extraction replaces the document's non-manual values and records the template version in one transaction under the extraction row's lock; manual values are kept (REQ-EXT-9).
    Removing a field from a template deletes its values in the same transaction.
    It also deletes the `fields` chunks of the template's documents, so no removed value stays searchable; the next extraction rebuilds them.
@@ -85,7 +88,8 @@ Rules:
 * Good, because the same evaluation-driven model choice of ADR-0015 applies, and a better model needs no code change.
 * Bad, because extraction occupies one of the two model slots for up to minutes per document, so answers wait longer while many documents are extracted; NFR-9 is measured with and without extraction running.
 * Bad, because only the first pages are read; fields that appear only at the end of a long document (e.g. a total on page 12) are missed, which the evaluation (NFR-10) has to show.
-* Bad, because a small model can return plausible but wrong values; manual correction (REQ-EXT-9) and the page per value make this visible and fixable.
+* Bad, because a small model can return plausible but wrong values; manual correction (REQ-EXT-9), the page per value and the marked source text in the viewer make this visible and fixable.
+* Bad, because the source text adds output tokens per field, so templates with many fields need a larger `max_tokens`.
 * Neutral, because the `fields` chunk adds one chunk per extracted document to the index.
 
 ### Confirmation

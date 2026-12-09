@@ -137,6 +137,7 @@ erDiagram
         date value_date "Optional"
         integer page "Optional"
         boolean manual
+        string source_text "Optional"
     }
 
     CONTEXT {

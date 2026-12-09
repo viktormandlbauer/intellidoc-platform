@@ -263,6 +263,7 @@ def to_field_value(row: Row[*tuple[object, ...]]) -> FieldValue:
         value=value,  # type: ignore[arg-type]  # one of str, Decimal, date by the check
         page=row.page,
         manual=row.manual,
+        source_text=row.source_text,
     )
 
 
@@ -336,6 +337,7 @@ class PostgresExtractionRepository:
                     "field_type": value.type.value,
                     "page": value.page,
                     "manual": value.manual,
+                    "source_text": value.source_text,
                     **_value_columns(value),
                 }
                 for value in values

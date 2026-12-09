@@ -400,6 +400,7 @@ def test_setting_a_template_extracts_an_indexed_document(api: Api) -> None:
             "value": "RE-4711",
             "page": 1,
             "manual": False,
+            "source_text": None,
         },
         {
             "key": "total",
@@ -408,6 +409,7 @@ def test_setting_a_template_extracts_an_indexed_document(api: Api) -> None:
             "value": "1190.5",
             "page": 3,
             "manual": False,
+            "source_text": None,
         },
         {
             "key": "issued",
@@ -416,6 +418,7 @@ def test_setting_a_template_extracts_an_indexed_document(api: Api) -> None:
             "value": "2024-03-01",
             "page": 1,
             "manual": False,
+            "source_text": None,
         },
         {
             "key": "vendor",
@@ -424,6 +427,7 @@ def test_setting_a_template_extracts_an_indexed_document(api: Api) -> None:
             "value": "Muster GmbH",
             "page": 1,
             "manual": False,
+            "source_text": None,
         },
     ]
     prompt = model.prompts[0]
@@ -455,6 +459,31 @@ def test_values_that_do_not_fit_their_type_are_left_empty(api: Api) -> None:
     fields = _fields(api, d1)
     assert fields["status"] == "extracted"
     assert fields["values"] == []
+
+
+def test_values_carry_the_text_they_are_written_as_for_highlighting(api: Api) -> None:
+    document = _add_indexed(api, "Rechnung RE-4711\nGesamtbetrag 1.190,50 €", name="re.pdf")
+    template_id = _template(api)
+    _enable(api, template_id)
+    _ok(_set_template(api, document.id, template_id))
+
+    _extract(
+        api,
+        _replying(
+            {
+                "number": {"source": "RE-4711", "value": "RE-4711", "page": 1},
+                "total": {"source": "1.190,50 €", "value": 1190.5, "page": 3},
+                "issued": {"source": "1. März 2024", "value": "2024-03-01", "page": 1},
+                "vendor": {"source": None, "value": None, "page": None},
+            }
+        ),
+    )
+
+    values = {v["key"]: v for v in _fields(api, document.id)["values"]}
+    assert values["number"]["source_text"] == "RE-4711"
+    assert (values["total"]["source_text"], values["total"]["page"]) == ("1.190,50 €", 1)
+    # Not in the document's text, so it is not highlighted.
+    assert values["issued"]["source_text"] is None
 
 
 def test_failed_extraction_shows_a_message_and_can_be_restarted(api: Api) -> None:
@@ -532,6 +561,7 @@ def test_manual_values_are_kept_when_extracted_again_until_cleared(api: Api) -> 
         "value": "1234.5",
         "page": None,
         "manual": True,
+        "source_text": None,
     }
 
     _ok(api.client.post(f"{_extraction_path(d1)}/restart", headers=api.headers("bob")))

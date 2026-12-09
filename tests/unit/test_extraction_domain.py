@@ -10,6 +10,7 @@ import pytest
 from intellidoc_platform.domain.documents import Recovery
 from intellidoc_platform.domain.errors import InvalidValue
 from intellidoc_platform.domain.extraction import (
+    SOURCE_TEXT_MAX_LENGTH,
     Extraction,
     ExtractionStatus,
     FieldValue,
@@ -257,7 +258,7 @@ def test_request_names_fields_and_cuts_the_text_to_the_budget() -> None:
 
     request = extraction_request(template, pages, text_budget=10)
 
-    assert request.pages == frozenset({1, 2})
+    assert request.pages == {1: "a" * 6, 2: "b" * 4}
     assert '- "total": Total (number). Including VAT' in request.prompt.user
     assert '- "currency": Currency (one of "EUR", "USD")' in request.prompt.user
     assert "[Page 2]\nbbbb" in request.prompt.user
@@ -271,6 +272,9 @@ def test_response_schema_requires_every_field() -> None:
     assert schema["required"] == ["number", "total", "issued", "currency"]
     assert schema["properties"]["currency"]["properties"]["value"] == {"enum": ["EUR", "USD", None]}
     assert schema["additionalProperties"] is False
+    total = schema["properties"]["total"]
+    assert list(total["properties"]) == ["source", "value", "page"]
+    assert total["required"] == ["source", "value", "page"]
 
 
 def test_parse_response_converts_and_drops_what_does_not_fit() -> None:
@@ -284,7 +288,7 @@ def test_parse_response_converts_and_drops_what_does_not_fit() -> None:
         }
     )
 
-    values = parse_response(template, content, frozenset({1, 2}))
+    values = parse_response(template, content, {1: "", 2: ""})
 
     assert values == [
         FieldValue("number", FieldType.TEXT, "RE-1", page=1),
@@ -296,7 +300,42 @@ def test_parse_response_converts_and_drops_what_does_not_fit() -> None:
 @pytest.mark.parametrize("content", ["not json", "[1, 2]"])
 def test_parse_response_needs_a_json_object(content: str) -> None:
     with pytest.raises(InvalidModelResponse):
-        parse_response(invoice(), content, frozenset())
+        parse_response(invoice(), content, {})
+
+
+def test_parse_response_keeps_a_source_text_only_if_it_is_in_the_text_sent() -> None:
+    template = invoice()
+    pages = {1: "Rechnung RE-4711\nvom 1. März\n2024", 2: "Gesamtbetrag 1.190,00 €"}
+    content = json.dumps(
+        {
+            "number": {"source": " RE-4711 ", "value": "RE-4711", "page": 1},
+            "total": {"source": "1.190,00  €", "value": 1190, "page": 1},
+            "issued": {"source": "1. März 2024", "value": "2024-03-01", "page": None},
+            "currency": {"source": "EUR", "value": "EUR", "page": 2},
+        }
+    )
+
+    values = parse_response(template, content, pages)
+
+    assert values == [
+        # Quoted as written: kept, whitespace collapsed.
+        FieldValue("number", FieldType.TEXT, "RE-4711", page=1, source_text="RE-4711"),
+        # On another page than the model named: the page is where the text is.
+        FieldValue("total", FieldType.NUMBER, Decimal(1190), page=2, source_text="1.190,00 €"),
+        # Across a line break, without a page: found, with its page.
+        FieldValue("issued", FieldType.DATE, date(2024, 3, 1), page=1, source_text="1. März 2024"),
+        # Not in the text: dropped, the value and page stay.
+        FieldValue("currency", FieldType.CHOICE, "EUR", page=2),
+    ]
+
+
+@pytest.mark.parametrize("source", [None, 7, "", "   ", "x" * (SOURCE_TEXT_MAX_LENGTH + 1)])
+def test_parse_response_ignores_sources_that_are_no_short_text(source: object) -> None:
+    content = json.dumps({"number": {"source": source, "value": "x" * 101, "page": 1}})
+
+    values = parse_response(invoice(), content, {1: "x" * 101})
+
+    assert values == [FieldValue("number", FieldType.TEXT, "x" * 101, page=1)]
 
 
 # --- REQ-EXT-6: state -------------------------------------------------------------------------
