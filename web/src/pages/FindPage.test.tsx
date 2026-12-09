@@ -2,7 +2,7 @@ import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { FindPage } from './FindPage'
 
 function json(body: unknown, status = 200): Response {
@@ -23,7 +23,21 @@ const HIT = {
   fields: [],
 }
 
-function renderPage() {
+/** Shows the URL's query and offers Back, as the browser would. */
+function Location() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  return (
+    <>
+      <output data-testid="location">{location.search}</output>
+      <button type="button" onClick={() => navigate(-1)}>
+        Browser back
+      </button>
+    </>
+  )
+}
+
+function renderPage(route = '/') {
   const searches: unknown[] = []
   vi.stubGlobal(
     'fetch',
@@ -47,8 +61,9 @@ function renderPage() {
   render(
     <MantineProvider env="test">
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[route]}>
           <FindPage />
+          <Location />
         </MemoryRouter>
       </QueryClientProvider>
     </MantineProvider>,
@@ -155,4 +170,46 @@ test('removing a block updates the filter', async () => {
 
   await user.click(screen.getAllByRole('button', { name: 'Remove term' })[0])
   expect(screen.getByTestId('filter-preview')).toHaveTextContent('Only documents matching: "contract"')
+})
+
+function urlParams(): URLSearchParams {
+  return new URLSearchParams(screen.getByTestId('location').textContent ?? '')
+}
+
+test('a search is kept in the URL, and Back returns to the one before', async () => {
+  const user = userEvent.setup()
+  const searches = renderPage('/')
+  const box = screen.getByLabelText('Search')
+
+  await user.type(box, 'Rahmenvertrag{Enter}')
+  await screen.findByText('Rahmenvertrag.pdf')
+  expect(urlParams().get('q')).toBe('Rahmenvertrag')
+
+  await user.clear(box)
+  await user.type(box, 'Kündigungsfrist{Enter}')
+  expect(urlParams().get('q')).toBe('Kündigungsfrist')
+  expect(searches.at(-1)).toMatchObject({ query: 'Kündigungsfrist' })
+
+  await user.click(screen.getByRole('button', { name: 'Browser back' }))
+  expect(urlParams().get('q')).toBe('Rahmenvertrag')
+  expect(box).toHaveValue('Rahmenvertrag')
+})
+
+test('a shared link searches at once with its text, terms and filters', async () => {
+  const terms = JSON.stringify({ type: 'not', operand: { type: 'term', text: 'Entwurf' } })
+  const route = `/?${new URLSearchParams({ q: 'Rechnung', terms, repo: 'r1', name: 'Rahmen', page: '2' })}`
+  const searches = renderPage(route)
+
+  await screen.findByText('Rahmenvertrag.pdf')
+  expect(searches[0]).toMatchObject({
+    query: 'Rechnung',
+    filter: { type: 'not', operand: { type: 'term', text: 'Entwurf' } },
+    repository_ids: ['r1'],
+    filters: { name: 'Rahmen' },
+    offset: 10,
+  })
+  expect(screen.getByLabelText('Search')).toHaveValue('Rechnung')
+  // The term filter and the filters are shown open, so what is applied is visible.
+  expect(screen.getByTestId('filter-preview')).toHaveTextContent('Only documents matching: NOT "Entwurf"')
+  expect(screen.getByLabelText('Document name contains')).toHaveValue('Rahmen')
 })
