@@ -27,7 +27,7 @@ import {
   IconSearch,
 } from '@tabler/icons-react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api, errorMessage, unwrap, type SearchHit } from '../api/client'
 import { useContextDetails, useRepositories, useSearchableTemplates } from '../api/queries'
@@ -39,16 +39,30 @@ import { SearchFiltersPanel } from '../components/SearchFiltersPanel'
 import { formatDate } from '../format'
 import { documentViewerPath } from '../paths'
 import { useToggleContextDocument, useToggleContextPassage } from '../search/contexts'
-import { DEFAULT_FIELDS, activeFieldCount, toApiFields, type FieldState } from '../search/fields'
-import { describeFilter, newGroup, searchProblem, toApiFilter, type ApiFilter, type GroupBlock } from '../search/filter'
+import { activeFieldCount, toApiFields, type FieldState } from '../search/fields'
+import { describeFilter, newGroup, searchProblem, toApiFilter, type GroupBlock } from '../search/filter'
 import {
-  DEFAULT_FILTERS,
   activeFilterCount,
   dateRangeError,
   repositoryScope,
   toApiFilters,
   type FilterState,
 } from '../search/filters'
+import {
+  PARAMS,
+  builderFor,
+  fieldsKey,
+  readFields,
+  readFieldsKey,
+  readFilters,
+  readPage,
+  readQuery,
+  readTerms,
+  setOne,
+  termsParam,
+  writeFields,
+  writeFilters,
+} from '../search/url'
 
 const PAGE_SIZE = 10
 const MAX_TEXT = 500
@@ -64,7 +78,21 @@ export function FindPage() {
   const [params, setParams] = useSearchParams()
   const contextId = params.get(CONTEXT_PARAM)
   const context = useContextDetails(contextId)
-  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS)
+  // The filters live in the URL; a change replaces the entry and starts at the first page.
+  const filters = useMemo(() => readFilters(params), [params])
+  const setFilters = useCallback(
+    (next: FilterState) =>
+      setParams(
+        (previous) => {
+          const updated = new URLSearchParams(previous)
+          writeFilters(updated, next)
+          updated.delete(PARAMS.page)
+          return updated
+        },
+        { replace: true },
+      ),
+    [setParams],
+  )
   const [found, setFound] = useState<FoundDocuments | null>(null)
   // The three steps share one card: side by side from lg, stacked below, split by a line either way.
   const sideBySide = useMatches({ base: false, lg: true })
@@ -139,11 +167,6 @@ interface SearchPanelProps {
   selectedPassageIds: ReadonlySet<string>
 }
 
-interface SubmittedSearch {
-  query: string | null
-  filter: ApiFilter | null
-}
-
 function SearchPanel({
   filters,
   onFiltersChange,
@@ -153,16 +176,26 @@ function SearchPanel({
   selectedPassageIds,
 }: SearchPanelProps) {
   const repositories = useRepositories()
-  const [input, setInput] = useState('')
-  const [builderOpen, setBuilderOpen] = useState(false)
-  const [builder, setBuilder] = useState<GroupBlock>(() => newGroup('and'))
-  const [submitted, setSubmitted] = useState<SubmittedSearch | null>(null)
+  // What is searched comes from the URL (search/url.ts); what is being edited is kept here and
+  // follows the URL when Back or Forward changes it.
+  const [params, setParams] = useSearchParams()
+  const query = readQuery(params)
+  const termsValue = params.get(PARAMS.terms)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const submittedFilter = useMemo(() => readTerms(params), [termsValue])
+  const page = readPage(params)
+  const urlFieldsKey = readFieldsKey(params)
+
+  const [input, setInput] = useState(query ?? '')
+  const [builderOpen, setBuilderOpen] = useState(submittedFilter !== null)
+  const [builder, setBuilder] = useState<GroupBlock>(() =>
+    submittedFilter === null ? newGroup('and') : builderFor(submittedFilter),
+  )
   const [problem, setProblem] = useState<string | null>(null)
-  const [page, setPage] = useState(1)
-  const [showFilters, setShowFilters] = useState(false)
+  const [showFilters, setShowFilters] = useState(() => activeFilterCount(filters) > 0)
   const [knownUploaders, setKnownUploaders] = useState<Map<string, string>>(new Map())
-  const [fields, setFields] = useState<FieldState>(DEFAULT_FIELDS)
-  const [showFields, setShowFields] = useState(false)
+  const [fields, setFields] = useState<FieldState>(() => readFields(params))
+  const [showFields, setShowFields] = useState(() => fields.templateId !== null)
   const templates = useSearchableTemplates(repositories.data?.items ?? [])
   const template = templates.find((t) => t.id === fields.templateId)
   const apiFields = useMemo(() => toApiFields(fields, template), [fields, template])
@@ -175,22 +208,35 @@ function SearchPanel({
   // The filter as it would be sent, recomputed on every change of the builder.
   const filter = useMemo(() => (builderOpen ? toApiFilter(builder) : null), [builderOpen, builder])
 
+  // Back and Forward: the editors take the searched text, terms and fields of the new URL, unless
+  // they already match it (as right after a search or an edit). Updated while rendering (guarded),
+  // like the known uploaders below.
+  const [seen, setSeen] = useState({ query, termsValue, urlFieldsKey })
+  if (seen.query !== query || seen.termsValue !== termsValue || seen.urlFieldsKey !== urlFieldsKey) {
+    setSeen({ query, termsValue, urlFieldsKey })
+    if (seen.query !== query && input.trim() !== (query ?? '')) setInput(query ?? '')
+    if (seen.termsValue !== termsValue && termsParam(filter) !== termsValue) {
+      setBuilderOpen(submittedFilter !== null)
+      if (submittedFilter !== null) setBuilder(builderFor(submittedFilter))
+    }
+    if (seen.urlFieldsKey !== urlFieldsKey && fieldsKey(fields) !== urlFieldsKey) setFields(readFields(params))
+  }
+
   // The search as it is sent, without the page; null while there is nothing to search for.
   const request = useMemo<FoundDocuments['request'] | null>(
     () =>
-      submitted === null ||
       rangeError !== null ||
       // A search by field conditions only stops when they are removed (REQ-SRCH-10).
-      (submitted.query === null && submitted.filter === null && !hasConditions)
+      (query === null && submittedFilter === null && !hasConditions)
         ? null
         : {
-            query: submitted.query ?? undefined,
-            filter: submitted.filter ?? undefined,
+            query: query ?? undefined,
+            filter: submittedFilter ?? undefined,
             repository_ids: repositoryScope(filters),
             filters: apiFilters,
             ...apiFields,
           },
-    [submitted, rangeError, hasConditions, filters, apiFilters, apiFields],
+    [query, submittedFilter, rangeError, hasConditions, filters, apiFilters, apiFields],
   )
 
   const search = useQuery({
@@ -222,29 +268,51 @@ function SearchPanel({
   }
 
   function changeFilters(next: FilterState) {
-    setPage(1)
     onFiltersChange(next)
+  }
+
+  /** A new search or page is a new history entry, so Back returns to the one before. */
+  function navigate(change: (next: URLSearchParams) => void) {
+    const next = new URLSearchParams(params)
+    change(next)
+    if (next.toString() !== params.toString()) setParams(next)
+  }
+
+  function setPage(newPage: number) {
+    navigate((next) => setOne(next, PARAMS.page, newPage > 1 ? String(newPage) : null))
   }
 
   function submit(event: React.FormEvent) {
     event.preventDefault()
     const trimmed = input.trim()
-    const query = trimmed === '' ? null : trimmed
-    const reason = searchProblem(query, filter, hasConditions)
+    const text = trimmed === '' ? null : trimmed
+    const reason = searchProblem(text, filter, hasConditions)
     // An empty form is not an error worth showing; only an unusable filter is.
-    setProblem(query === null && filter === null && !hasConditions ? null : reason)
+    setProblem(text === null && filter === null && !hasConditions ? null : reason)
     if (reason !== null) return
-    setPage(1)
-    setSubmitted({ query, filter })
+    navigate((next) => {
+      setOne(next, PARAMS.query, text)
+      setOne(next, PARAMS.terms, termsParam(filter))
+      next.delete(PARAMS.page)
+    })
   }
 
   const totalPages = search.data ? Math.ceil(search.data.total / PAGE_SIZE) : 0
   const activeFilters = activeFilterCount(filters)
   const activeFields = activeFieldCount(fields)
 
+  // Field edits replace the entry, like the other filters; incomplete conditions stay out of it.
   function changeFields(next: FieldState) {
-    setPage(1)
     setFields(next)
+    setParams(
+      (previous) => {
+        const updated = new URLSearchParams(previous)
+        writeFields(updated, next)
+        if (updated.toString() !== previous.toString()) updated.delete(PARAMS.page)
+        return updated
+      },
+      { replace: true },
+    )
   }
 
   return (
@@ -252,9 +320,11 @@ function SearchPanel({
       <Title order={4}>1 · Find candidates</Title>
       <form onSubmit={submit}>
         <Stack>
-          <Group align="flex-end">
+          {/* The text gets the whole row with its button; the panels open from the row below. */}
+          <Group align="flex-end" wrap="nowrap">
             <TextInput
               flex={1}
+              miw={0}
               label="Search"
               placeholder={
                 builderOpen
@@ -266,20 +336,24 @@ function SearchPanel({
               maxLength={MAX_TEXT}
               leftSection={<IconSearch size={16} />}
             />
-            <Button type="submit" loading={search.isFetching}>
+            <Button type="submit" loading={search.isFetching} style={{ flexShrink: 0 }}>
               Search
             </Button>
+          </Group>
+          <Group gap="xs">
             <Button
+              size="xs"
               variant={builderOpen ? 'light' : 'default'}
-              leftSection={<IconFilter size={16} />}
+              leftSection={<IconFilter size={14} />}
               onClick={() => setBuilderOpen((open) => !open)}
               aria-expanded={builderOpen}
             >
               Term filter
             </Button>
             <Button
+              size="xs"
               variant={showFilters ? 'light' : 'default'}
-              leftSection={<IconAdjustmentsHorizontal size={16} />}
+              leftSection={<IconAdjustmentsHorizontal size={14} />}
               onClick={() => setShowFilters((shown) => !shown)}
               aria-expanded={showFilters}
               rightSection={activeFilters > 0 ? <Badge size="xs" circle>{activeFilters}</Badge> : undefined}
@@ -287,8 +361,9 @@ function SearchPanel({
               Filters
             </Button>
             <Button
+              size="xs"
               variant={showFields ? 'light' : 'default'}
-              leftSection={<IconForms size={16} />}
+              leftSection={<IconForms size={14} />}
               onClick={() => setShowFields((shown) => !shown)}
               aria-expanded={showFields}
               rightSection={activeFields > 0 ? <Badge size="xs" circle>{activeFields}</Badge> : undefined}
@@ -351,7 +426,7 @@ function SearchPanel({
               {contextId === null && search.data.total > 0 && ' · choose or create a context to collect candidates'}
             </Text>
             {/* A search by filter only never runs the semantic part; that is not a fallback. */}
-            {!search.data.semantic && submitted?.query != null && <KeywordOnlyBadge />}
+            {!search.data.semantic && query !== null && <KeywordOnlyBadge />}
           </Group>
           {search.data.items.map((hit) => (
             <SearchHitCard
