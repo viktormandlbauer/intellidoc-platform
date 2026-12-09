@@ -6,6 +6,7 @@ import {
   Card,
   Group,
   Loader,
+  SegmentedControl,
   Select,
   Stack,
   Switch,
@@ -25,9 +26,10 @@ import {
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { api, errorMessage, unwrap, type Context, type SearchFilters } from '../api/client'
+import { api, errorMessage, unwrap, type Context, type SearchFilters, type SearchRequest } from '../api/client'
 import { useContexts } from '../api/queries'
 import { readAnswerStream, type AnswerStart } from '../api/stream'
 import { documentViewerPath } from '../paths'
@@ -205,11 +207,49 @@ function countLabel(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
 
+/** The search shown in step 1, without its page, and its number of hits. */
+export interface FoundDocuments {
+  request: Omit<SearchRequest, 'offset' | 'limit'>
+  total: number
+}
+
+/** At most this many of the documents found are asked about: one page of the search API. */
+export const FOUND_MAX = 100
+
+type Scope = 'found' | 'all'
+
 interface AskPanelProps {
   context: Context | undefined
   /** Used when no context is active: the question is answered from the filtered search. */
   repositoryIds: string[] | undefined
   filters: SearchFilters
+  /** Whether any filter narrows the documents, for the description of the scope. */
+  filtered: boolean
+  /** The current search; without a context, questions are about its documents by default. */
+  found: FoundDocuments | null
+}
+
+/** The documents a question without a context is about, in words. */
+function scopeLabel(scope: Scope, found: FoundDocuments | null, filtered: boolean): string {
+  if (scope === 'found' && found !== null) {
+    if (found.total === 1) return 'the document found'
+    return found.total > FOUND_MAX
+      ? `the ${FOUND_MAX} best-ranked of the ${found.total} documents found`
+      : `the ${found.total} documents found`
+  }
+  return filtered ? 'all documents matching the filters' : 'all documents you can search'
+}
+
+/** The IDs of the documents found, best-ranked first; cached for a minute per search. */
+async function foundDocumentIds(queryClient: QueryClient, request: FoundDocuments['request']): Promise<string[]> {
+  const { field_facets: _facets, ...body } = request
+  const result = await queryClient.fetchQuery({
+    queryKey: ['search-ids', body],
+    staleTime: 60_000,
+    queryFn: async () =>
+      unwrap(await api.POST('/api/v1/search', { body: { ...body, offset: 0, limit: FOUND_MAX } })),
+  })
+  return result.items.map((hit) => hit.document_id)
 }
 
 /** The exchange being answered: what has arrived of it so far. */
@@ -221,17 +261,23 @@ interface Pending {
 }
 
 /**
- * Step 3: a conversation about the active context, or about the filtered documents. Answers are
+ * Step 3: a conversation about the active context; without one, about the documents the search in
+ * step 1 found, or about all documents the filters allow, as the user chooses. Answers are
  * shown while they are written (ADR-0020); a follow-up sends the last turns, so the API can resolve
  * what "it" or "the second one" means (REQ-ANS-6). The parent remounts it for a new target.
  */
-export function AskPanel({ context, repositoryIds, filters }: AskPanelProps) {
+export function AskPanel({ context, repositoryIds, filters, filtered, found }: AskPanelProps) {
+  const queryClient = useQueryClient()
   const [question, setQuestion] = useState('')
   const [exchanges, setExchanges] = useState<Exchange[]>([])
   const [pending, setPending] = useState<Pending | null>(null)
   const [followUp, setFollowUp] = useState(true)
+  // The user's choice; it applies while a search with hits is shown.
+  const [chosenScope, setChosenScope] = useState<Scope>('found')
   const abort = useRef<AbortController | null>(null)
-  const target = context ? `context "${context.name}"` : 'all documents matching the filters'
+  const canAskFound = found !== null && found.total > 0
+  const scope: Scope = canAskFound ? chosenScope : 'all'
+  const target = context ? `context "${context.name}"` : scopeLabel(scope, found, filtered)
   const empty = context !== undefined && context.documents.length === 0 && context.passages.length === 0
   const history = followUp ? historyOf(exchanges) : []
 
@@ -245,7 +291,10 @@ export function AskPanel({ context, repositoryIds, filters }: AskPanelProps) {
     setPending({ id, question: text, text: '' })
     setQuestion('')
     const body = { question: text, history }
+    const askFound = context === undefined && scope === 'found' && found !== null
     try {
+      // The documents found narrow the passages like a document filter (REQ-SRCH-7).
+      const scoped = askFound ? { ...filters, document_ids: await foundDocumentIds(queryClient, found.request) } : filters
       const result = context
         ? await api.POST('/api/v1/contexts/{context_id}/answers/stream', {
             params: { path: { context_id: context.id } },
@@ -254,7 +303,7 @@ export function AskPanel({ context, repositoryIds, filters }: AskPanelProps) {
             signal: controller.signal,
           })
         : await api.POST('/api/v1/answers/stream', {
-            body: { ...body, repository_ids: repositoryIds, filters },
+            body: { ...body, repository_ids: repositoryIds, filters: scoped },
             parseAs: 'stream',
             signal: controller.signal,
           })
@@ -297,8 +346,21 @@ export function AskPanel({ context, repositoryIds, filters }: AskPanelProps) {
           </Button>
         )}
       </Group>
+      {context === undefined && canAskFound && (
+        <SegmentedControl
+          size="xs"
+          value={scope}
+          onChange={(value) => setChosenScope(value as Scope)}
+          data={[
+            { value: 'found', label: `Documents found (${found.total})` },
+            { value: 'all', label: filtered ? 'All matching the filters' : 'All documents' },
+          ]}
+          aria-label="Ask about"
+        />
+      )}
       <Text size="sm" c="dimmed">
         Asking about <b>{target}</b>. Every answer names the pages it is based on.
+        {context === undefined && !canAskFound && ' Search first to ask about only the documents found.'}
       </Text>
 
       {exchanges.map((exchange) => (
