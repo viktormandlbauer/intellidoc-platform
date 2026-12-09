@@ -49,10 +49,16 @@ def test_migrations_downgrade_and_upgrade(postgres_url: str, postgres_engine: En
     assert "embedding_model" in chunk_columns
     indexes = {i["name"] for i in inspect(postgres_engine).get_indexes("chunks")}
     assert "ix_chunks_embedding" in indexes
-    # Answers use the local model until a Global Admin changes it (ADR-0010).
+    # Answers and extraction use the local model until a Global Admin changes them (ADR-0010,
+    # ADR-0021).
     with postgres_engine.connect() as connection:
-        rows = connection.execute(text("SELECT name, value, updated_by FROM system_settings")).all()
-    assert [tuple(row) for row in rows] == [("answer_provider", "local", None)]
+        rows = connection.execute(
+            text("SELECT name, value, updated_by FROM system_settings ORDER BY name")
+        ).all()
+    assert [tuple(row) for row in rows] == [
+        ("answer_provider", "local", None),
+        ("extraction_provider", "local", None),
+    ]
 
 
 def test_migrations_match_the_table_definitions(postgres_engine: Engine) -> None:

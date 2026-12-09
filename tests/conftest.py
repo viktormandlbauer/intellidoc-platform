@@ -2,6 +2,7 @@ import os
 from collections.abc import Iterator
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import Engine, text
 
 from intellidoc_platform.adapters.outbound.postgres import migrations_runner
@@ -45,11 +46,12 @@ def clean_postgres(postgres_engine: Engine) -> Engine:
                 " repository_templates, document_extractions, field_values"
             )
         )
-        # The settings as the migration leaves them (v0005).
+        # The settings as the migrations leave them (v0005, v0010).
         connection.execute(
             text(
                 "INSERT INTO system_settings (name, value, updated_by, updated_at)"
-                " VALUES ('answer_provider', 'local', NULL, now())"
+                " VALUES ('answer_provider', 'local', NULL, now()),"
+                " ('extraction_provider', 'local', NULL, now())"
             )
         )
     return postgres_engine
@@ -116,3 +118,18 @@ def answer_model_url() -> str:
             pytest.fail("INTELLIDOC_TEST_ANSWER_MODEL_URL must be set in CI")
         pytest.skip("INTELLIDOC_TEST_ANSWER_MODEL_URL is not set")
     return url
+
+
+@pytest.fixture(scope="session")
+def answer_model_name() -> str:
+    """Model name for the AnswerModel contract; llama.cpp ignores it, an external provider
+    (ADR-0010) needs it: INTELLIDOC_TEST_ANSWER_MODEL."""
+    return os.environ.get("INTELLIDOC_TEST_ANSWER_MODEL") or "answer-model"
+
+
+@pytest.fixture(scope="session")
+def answer_model_api_key() -> SecretStr | None:
+    """API key of an external provider for the AnswerModel contract:
+    INTELLIDOC_TEST_ANSWER_MODEL_API_KEY; none for the local service."""
+    key = os.environ.get("INTELLIDOC_TEST_ANSWER_MODEL_API_KEY")
+    return SecretStr(key) if key else None

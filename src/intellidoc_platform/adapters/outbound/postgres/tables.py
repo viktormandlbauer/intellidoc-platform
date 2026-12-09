@@ -242,9 +242,10 @@ context_passages = Table(
 # Deleting chunks looks up the passages that select them.
 Index("ix_context_passages_chunk_id", context_passages.c.chunk_id)
 
-ANSWER_PROVIDERS = ("local", "external")
+MODEL_PROVIDERS = ("local", "external")
 
-# System-wide settings (diagrams/erd.md, ADR-0010). The migration creates answer_provider = local.
+# System-wide settings (diagrams/erd.md, ADR-0010, ADR-0021). The migrations create
+# answer_provider = local and extraction_provider = local.
 system_settings = Table(
     "system_settings",
     metadata,
@@ -254,7 +255,11 @@ system_settings = Table(
     Column("updated_by", UUID(as_uuid=True), ForeignKey("users.id"), nullable=True),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     CheckConstraint(
-        f"name <> 'answer_provider' OR value IN {ANSWER_PROVIDERS!r}", name="answer_provider"
+        f"name <> 'answer_provider' OR value IN {MODEL_PROVIDERS!r}", name="answer_provider"
+    ),
+    CheckConstraint(
+        f"name <> 'extraction_provider' OR value IN {MODEL_PROVIDERS!r}",
+        name="extraction_provider",
     ),
 )
 

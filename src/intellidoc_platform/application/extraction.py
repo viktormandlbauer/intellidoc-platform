@@ -4,7 +4,8 @@
 - ``DocumentFields`` runs in the API: read a document's template, status and values, set or
   clear its template, restart extraction and correct values.
 - ``FieldExtractor`` runs in the worker: it claims a document's extraction for a job, asks the
-  local model for the template's fields and stores the converted values and the ``fields``
+  model of the provider the ``extraction_provider`` setting names (ADR-0021) for the template's
+  fields and stores the converted values and the ``fields``
   chunk with writes fenced by the claimed attempt.
 - ``ExtractionRecoverySweep`` resets extractions whose worker stopped.
 
@@ -12,6 +13,7 @@ Lock order everywhere: document, then extraction, then template.
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, auto
@@ -23,9 +25,11 @@ from intellidoc_platform.application.ports import (
     EmbeddingFailed,
     ExtractionModel,
     ExtractionModelFailed,
+    SystemSettings,
     UnitOfWork,
     UnitOfWorkFactory,
 )
+from intellidoc_platform.application.providers import select_provider
 from intellidoc_platform.application.templates import require_available
 from intellidoc_platform.domain.access import (
     document_not_found,
@@ -49,7 +53,9 @@ from intellidoc_platform.domain.errors import Conflict, InvalidValue
 from intellidoc_platform.domain.extraction import (
     DEFAULT_EXTRACTION_MAX_TOKENS,
     DEFAULT_TEXT_BUDGET,
+    NO_EXTERNAL_MODEL_MESSAGE,
     NO_MODEL_MESSAGE,
+    NO_PROVIDER_MESSAGE,
     Extraction,
     ExtractionStatus,
     FieldValue,
@@ -63,6 +69,7 @@ from intellidoc_platform.domain.extraction import (
     outdated,
     parse_response,
 )
+from intellidoc_platform.domain.providers import EXTRACTION_PROVIDER_SETTING, ModelProvider
 from intellidoc_platform.domain.repositories import Role
 from intellidoc_platform.domain.users import Principal
 
@@ -329,14 +336,18 @@ class FieldExtractor:
     def __init__(
         self,
         unit_of_work: UnitOfWorkFactory,
-        model: ExtractionModel | None,
+        settings: SystemSettings,
+        models: Mapping[ModelProvider, ExtractionModel],
         embedder: Embedder,
         clock: Clock,
         *,
         limits: ExtractionLimits | None = None,
     ) -> None:
+        """``models`` holds the providers whose connection is configured; a job while the
+        setting names a missing one fails, and the other provider is never used instead."""
         self._unit_of_work = unit_of_work
-        self._model = model
+        self._settings = settings
+        self._models = dict(models)
         self._embedder = embedder
         self._clock = clock
         self._limits = limits or ExtractionLimits()
@@ -348,7 +359,7 @@ class FieldExtractor:
             return ExtractionOutcome.DROPPED
         deadline = claimed.started_at + self._limits.timeout
         try:
-            values = self._ask(claimed, deadline)
+            values = self._ask(job.document_id, claimed, deadline)
         except _Failed as failure:
             if not self._fail(job.document_id, claimed.attempt, failure.message):
                 return ExtractionOutcome.ABANDONED
@@ -396,9 +407,8 @@ class FieldExtractor:
             pages=[PageText(page, "\n".join(texts)) for page, texts in sorted(pages.items())],
         )
 
-    def _ask(self, claimed: _Claimed, deadline: datetime) -> list[FieldValue]:
-        if self._model is None:
-            raise _Failed(NO_MODEL_MESSAGE)
+    def _ask(self, document_id: UUID, claimed: _Claimed, deadline: datetime) -> list[FieldValue]:
+        model = self._select_model(document_id)
         request = extraction_request(
             claimed.template, claimed.pages, text_budget=self._limits.text_budget
         )
@@ -406,7 +416,7 @@ class FieldExtractor:
         if remaining <= 0:
             raise _Failed(TIMEOUT_MESSAGE)
         try:
-            content = self._model.extract(
+            content = model.extract(
                 request.prompt,
                 request.schema,
                 max_tokens=self._limits.max_tokens,
@@ -417,6 +427,25 @@ class FieldExtractor:
             raise _Failed(str(error) or "the extraction model failed") from None
         except InvalidModelResponse:
             raise _Failed("the extraction model sent no JSON object") from None
+
+    def _select_model(self, document_id: UUID) -> ExtractionModel:
+        """The model of the provider the setting names, read for every job without a cache
+        (ADR-0021). Fails closed: nothing is sent if the setting cannot be read or names a
+        provider without a connection."""
+        provider = select_provider(self._settings, EXTRACTION_PROVIDER_SETTING)
+        if provider is None:
+            raise _Failed(NO_PROVIDER_MESSAGE)
+        model = self._models.get(provider)
+        if model is None:
+            if provider is ModelProvider.EXTERNAL:
+                raise _Failed(NO_EXTERNAL_MODEL_MESSAGE)
+            raise _Failed(NO_MODEL_MESSAGE)
+        logger.info(
+            "Extracting the fields of document %s with the %s provider",
+            document_id,
+            provider,
+        )
+        return model
 
     def _store(
         self, document_id: UUID, claimed: _Claimed, extracted: list[FieldValue], deadline: datetime

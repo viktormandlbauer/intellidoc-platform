@@ -14,6 +14,7 @@ export interface paths {
         /**
          * Health check (no authentication)
          * @description 200 if the API can reach the database, otherwise 503; needs no authentication (REQ-AUT-2).
+         *     Shows the active providers of answers and extraction (ADR-0010, ADR-0021).
          */
         get: operations["health_api_v1_health_get"];
         put?: never;
@@ -848,6 +849,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/answer-provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the answer provider (Global Admin)
+         * @description The provider that generates answers, who changed it last and when, and which providers
+         *     have a connection configured by the operator. Never shows the API key.
+         */
+        get: operations["read_answer_provider_api_v1_settings_answer_provider_get"];
+        /**
+         * Enable or disable the external provider for answers (Global Admin)
+         * @description REQ-ANS-5. Takes effect with the next answer request. While `external` is set, the
+         *     question, earlier turns of a follow-up and the selected passages of each answer are sent to
+         *     the external provider. Returns 409 if `external` is requested but the operator has
+         *     configured no connection to it. Setting `local` is always possible.
+         */
+        put: operations["change_answer_provider_api_v1_settings_answer_provider_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/extraction-provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the extraction provider (Global Admin)
+         * @description The provider that extracts template fields, who changed it last and when, and which
+         *     providers have a connection configured by the operator. Never shows the API key.
+         */
+        get: operations["read_extraction_provider_api_v1_settings_extraction_provider_get"];
+        /**
+         * Enable or disable the external provider for extraction (Global Admin)
+         * @description REQ-EXT-10. Takes effect with the next extraction job. While `external` is set, the
+         *     template's fields and the first pages of every extracted document (up to the extraction
+         *     text budget) are sent to the external provider. Returns 409 if `external` is requested but
+         *     the operator has configured no connection for extraction. Setting `local` is always
+         *     possible.
+         */
+        put: operations["change_extraction_provider_api_v1_settings_extraction_provider_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1469,6 +1527,10 @@ export interface components {
              * @constant
              */
             status: "ok";
+            /** @description The provider that generates answers (REQ-ANS-5); null if the setting cannot be read */
+            answer_provider?: components["schemas"]["ModelProvider"] | null;
+            /** @description The provider that extracts template fields (REQ-EXT-10); null if the setting cannot be read */
+            extraction_provider?: components["schemas"]["ModelProvider"] | null;
         };
         /** HitFieldResponse */
         HitFieldResponse: {
@@ -1641,6 +1703,12 @@ export interface components {
             role: components["schemas"]["Role"];
         };
         /**
+         * ModelProvider
+         * @description The value of a provider setting.
+         * @enum {string}
+         */
+        ModelProvider: "local" | "external";
+        /**
          * NotFilter
          * @description Documents for which the operand does not hold.
          */
@@ -1672,6 +1740,40 @@ export interface components {
          * @enum {string}
          */
         ProcessingStatus: "pending" | "processing" | "indexed" | "failed";
+        /** ProviderConnectionResponse */
+        ProviderConnectionResponse: {
+            /** Model */
+            model: string;
+            /**
+             * Host
+             * @description Host name of the provider's API, e.g. api.scaleway.ai
+             */
+            host: string;
+        };
+        /** ProviderResponse */
+        ProviderResponse: {
+            /** @description The provider used for this purpose */
+            provider: components["schemas"]["ModelProvider"];
+            /**
+             * Updated By
+             * @description The Global Admin who changed it last; null for the installation default
+             */
+            updated_by: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** @description The local answer model; null if the operator left it out */
+            local: components["schemas"]["ProviderConnectionResponse"] | null;
+            /** @description The external provider's connection; null if the operator configured none, then it cannot be enabled */
+            external: components["schemas"]["ProviderConnectionResponse"] | null;
+        };
+        /** ProviderUpdate */
+        ProviderUpdate: {
+            /** @description external sends the text of this purpose to the external provider; local keeps it on the server */
+            provider: components["schemas"]["ModelProvider"];
+        };
         /** RepositoryCreate */
         RepositoryCreate: {
             /**
@@ -5460,6 +5562,274 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_answer_provider_api_v1_settings_answer_provider_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    change_answer_provider_api_v1_settings_answer_provider_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_extraction_provider_api_v1_settings_extraction_provider_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    change_extraction_provider_api_v1_settings_extraction_provider_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

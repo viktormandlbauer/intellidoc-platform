@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
 
 from intellidoc_platform.adapters.outbound.answer.openai_chat import OpenAiChatModel
 from intellidoc_platform.adapters.outbound.memory.answers import RecordingAnswerModel
@@ -62,11 +63,14 @@ def subject(request: pytest.FixtureRequest) -> Iterator[Subject]:
         yield Subject(RecordingAnswerModel(), unreachable_memory)
         return
     url: str = request.getfixturevalue("answer_model_url")
+    name: str = request.getfixturevalue("answer_model_name")
+    api_key: SecretStr | None = request.getfixturevalue("answer_model_api_key")
     clients: list[OpenAiChatModel] = []
 
     def make(base_url: str) -> OpenAiChatModel:
-        # llama.cpp serves one model under its alias; the name is not checked.
-        client = OpenAiChatModel(base_url, model="answer-model")
+        # llama.cpp serves one model under its alias and ignores the name; an external
+        # provider needs its model name and API key.
+        client = OpenAiChatModel(base_url, model=name, api_key=api_key)
         clients.append(client)
         return client
 

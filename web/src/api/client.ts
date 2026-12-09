@@ -28,6 +28,8 @@ export type FieldOperator = Schemas['FieldOperator']
 export type FieldCondition = Schemas['FieldConditionBody']
 export type FieldFacet = Schemas['FieldFacetResponse']
 export type RepositoryTemplates = Schemas['RepositoryTemplatesResponse']
+export type ProviderState = Schemas['ProviderResponse']
+export type ModelProvider = Schemas['ModelProvider']
 export type DocumentFields = Schemas['DocumentFieldsResponse']
 export type ExtractionStatus = Schemas['ExtractionStatus']
 

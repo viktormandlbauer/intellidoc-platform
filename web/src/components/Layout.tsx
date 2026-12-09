@@ -1,6 +1,14 @@
 import { AppShell, Badge, Burger, Group, NavLink, Text, Title } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
-import { IconChartDots3, IconForms, IconFolders, IconLogout, IconSearch, IconUsers } from '@tabler/icons-react'
+import {
+  IconChartDots3,
+  IconFolders,
+  IconForms,
+  IconLogout,
+  IconSearch,
+  IconSettings,
+  IconUsers,
+} from '@tabler/icons-react'
 import { Link, Outlet, useLocation } from 'react-router'
 import { useAuth, useCurrentUser } from '../auth/useAuth'
 
@@ -21,7 +29,10 @@ export function Layout() {
     },
     { to: '/templates', label: 'Templates', icon: IconForms, active: location.pathname === '/templates' },
     ...(user.is_global_admin
-      ? [{ to: '/users', label: 'Users', icon: IconUsers, active: location.pathname === '/users' }]
+      ? [
+          { to: '/users', label: 'Users', icon: IconUsers, active: location.pathname === '/users' },
+          { to: '/settings', label: 'Settings', icon: IconSettings, active: location.pathname === '/settings' },
+        ]
       : []),
   ]
 

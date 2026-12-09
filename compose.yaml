@@ -27,6 +27,14 @@ x-queue: &queue
   INTELLIDOC_RABBITMQ_URL: amqp://intellidoc:${RABBITMQ_PASSWORD}@rabbitmq:5672/%2F
   INTELLIDOC_QUEUE_DELIVERY_LIMIT: ${INTELLIDOC_QUEUE_DELIVERY_LIMIT:-5}
 
+# The external provider's connection, for answers (API) and extraction (worker); used only while
+# a Global Admin has enabled it for that purpose (ADR-0010, ADR-0021).
+x-external-provider: &external-provider
+  INTELLIDOC_EXTERNAL_ANSWER_URL: ${INTELLIDOC_EXTERNAL_ANSWER_URL-}
+  INTELLIDOC_EXTERNAL_ANSWER_MODEL: ${INTELLIDOC_EXTERNAL_ANSWER_MODEL-}
+  INTELLIDOC_EXTERNAL_ANSWER_API_KEY: ${INTELLIDOC_EXTERNAL_ANSWER_API_KEY-}
+  INTELLIDOC_EXTERNAL_EXTRACTION_MODEL: ${INTELLIDOC_EXTERNAL_EXTRACTION_MODEL-}
+
 services:
   postgres:
     # The pgvector image, so the search index of phase 4 needs no change here (ADR-0009).
@@ -102,7 +110,7 @@ services:
   api:
     <<: *app
     environment:
-      <<: [*object-store, *queue]
+      <<: [*object-store, *queue, *external-provider]
       INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
       INTELLIDOC_JWT_SECRET: ${INTELLIDOC_JWT_SECRET:?}
       INTELLIDOC_TOKEN_LIFETIME_MINUTES: ${INTELLIDOC_TOKEN_LIFETIME_MINUTES:-60}
@@ -177,7 +185,7 @@ services:
     <<: *app
     command: ["python", "-m", "intellidoc_platform.bootstrap.worker"]
     environment:
-      <<: [*object-store, *queue]
+      <<: [*object-store, *queue, *external-provider]
       INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
       INTELLIDOC_PROCESSING_TIMEOUT_SECONDS: ${INTELLIDOC_PROCESSING_TIMEOUT_SECONDS:-600}
       INTELLIDOC_LEASE_MARGIN_SECONDS: ${INTELLIDOC_LEASE_MARGIN_SECONDS:-60}
@@ -188,7 +196,8 @@ services:
       INTELLIDOC_EMBEDDING_URL: http://embedding:80
       INTELLIDOC_EMBEDDING_BATCH_SIZE: ${INTELLIDOC_EMBEDDING_BATCH_SIZE:-16}
       INTELLIDOC_CHUNK_MAX_TOKENS: ${INTELLIDOC_CHUNK_MAX_TOKENS:-512}
-      # Field extraction with the local model only (ADR-0019).
+      # Field extraction with the local model, or the external provider while a Global Admin
+      # has enabled it for extraction (ADR-0019, ADR-0021).
       INTELLIDOC_ANSWER_MODEL_URL: ${INTELLIDOC_ANSWER_MODEL_URL-http://answer-model:8080/v1}
       INTELLIDOC_ANSWER_MODEL: ${INTELLIDOC_ANSWER_MODEL:-qwen3-4b-instruct-2507}
       INTELLIDOC_EXTRACTION_TIMEOUT_SECONDS: ${INTELLIDOC_EXTRACTION_TIMEOUT_SECONDS:-300}

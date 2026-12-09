@@ -10,7 +10,6 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from uuid import UUID
 
 from intellidoc_platform.domain.errors import InvalidValue
@@ -64,16 +63,6 @@ def conversation(turns: Sequence[Turn]) -> tuple[Turn, ...]:
             )
         checked.append(Turn(question_text(turn.question), answer))
     return tuple(checked)
-
-
-class AnswerProvider(StrEnum):
-    """The value of the system-wide setting ``answer_provider`` (REQ-ANS-5, ADR-0010)."""
-
-    LOCAL = "local"
-    EXTERNAL = "external"
-
-
-ANSWER_PROVIDER_SETTING = "answer_provider"
 
 
 def is_relevant(passage: Passage, min_similarity: float) -> bool:

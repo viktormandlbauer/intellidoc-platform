@@ -25,6 +25,7 @@ export const queryKeys = {
   templates: ['templates'] as const,
   repositoryTemplates: (repositoryId: string) => ['repositories', repositoryId, 'templates'] as const,
   extraction: (documentId: string) => ['documents', documentId, 'extraction'] as const,
+  provider: (purpose: 'answer' | 'extraction') => ['settings', `${purpose}-provider`] as const,
 }
 
 /** The repositories the user has a role in; every repository for a Global Admin. */

@@ -17,7 +17,7 @@ How are templates and values stored, how and when are fields extracted, and how 
 * Typed values: filters, ranges, ordering and facets need numbers and dates, not strings (REQ-SRCH-10…12).
 * Templates are written by administrators, not developers: no patterns or code per field (US-20).
 * Documents become searchable as fast as before; extraction is retried and recovered on its own (REQ-EXT-6, NFR-2, NFR-7).
-* Document text never leaves the deployment for extraction, whatever the answer provider setting (REQ-EXT-6, REQ-ANS-5).
+* Document text leaves the deployment for extraction only while a Global Admin has enabled the external provider for extraction, whatever the answer provider setting (REQ-EXT-6, REQ-EXT-10, [ADR-0021](0021-allow-the-external-provider-for-extraction-with-a-separate-switch.md)).
 * One permission mechanism for search: the `RepositoryScope` (ADR-0005); field conditions only narrow it, like the filters of [ADR-0017](0017-answer-questions-about-saved-contexts-through-filtered-search.md).
 * CPU-only baseline: the local model has 2 slots of 4,096 tokens ([ADR-0015](0015-use-qwen3-4b-instruct-as-local-answer-model.md)), shared with answers (NFR-9).
 * Manual corrections survive re-extraction (REQ-EXT-9).
@@ -53,7 +53,7 @@ Rules:
    An extraction job is claimed only if the document and its repository are active, the document is `indexed`, the row is `pending` and the generation matches; writes are fenced by the extraction attempt, the recovery sweep and dead-letter handling apply as for processing, with their own counters (REQ-EXT-6).
    Extraction never changes the processing status: a document is searchable as soon as it is indexed.
 4. **Model call.**
-   An `ExtractionModel` port sends one chat completion per document to the **local** model's OpenAI-compatible endpoint, never to the external provider of [ADR-0010](0010-generate-answers-locally-with-opt-in-external-provider.md).
+   An `ExtractionModel` port sends one chat completion per document to the local model's OpenAI-compatible endpoint, or to the external provider while the `extraction_provider` setting is `external` ([ADR-0021](0021-allow-the-external-provider-for-extraction-with-a-separate-switch.md)).
    The prompt holds the template's field labels, types, choices and instructions, and the document's text chunks in order with page markers, cut to a configurable character budget (default 10,000 characters, the first pages).
    `response_format` carries a JSON schema with, per field key, an object of `source` (the shortest text that states the value, copied as written, at most 100 characters, or null), `value` (string, number, `YYYY-MM-DD` date or one of the choices, or null) and `page` (integer or null), so llama.cpp's grammar sampling produces parseable output.
    The source comes first, so the model copies the text before converting it.
@@ -142,5 +142,5 @@ Rules:
 ## More Information
 
 * Extends [ADR-0007](0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md) (job kinds), [ADR-0009](0009-use-postgresql-with-pgvector-as-search-index.md) (`fields` chunks, browse sub-query) and [ADR-0017](0017-answer-questions-about-saved-contexts-through-filtered-search.md) (field conditions are filters).
-* Uses the local model of [ADR-0015](0015-use-qwen3-4b-instruct-as-local-answer-model.md); the external provider of [ADR-0010](0010-generate-answers-locally-with-opt-in-external-provider.md) is never used for extraction.
+* Uses the local model of [ADR-0015](0015-use-qwen3-4b-instruct-as-local-answer-model.md); the external provider of [ADR-0010](0010-generate-answers-locally-with-opt-in-external-provider.md) only while a Global Admin has enabled it for extraction (rule 4 amended by [ADR-0021](0021-allow-the-external-provider-for-extraction-with-a-separate-switch.md)).
 * The data model is in [`diagrams/erd.md`](../../diagrams/erd.md), the flow in [`diagrams/sequence.md`](../../diagrams/sequence.md#11-extracting-template-fields).

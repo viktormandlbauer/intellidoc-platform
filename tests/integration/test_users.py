@@ -33,7 +33,11 @@ def _create_user(
 
 
 def test_health_needs_no_authentication(client: httpx2.Client) -> None:
-    assert client.get("/health").json() == {"status": "ok"}
+    body = client.get("/health").json()
+
+    assert body["status"] == "ok"
+    assert body["answer_provider"] in {"local", "external"}
+    assert body["extraction_provider"] in {"local", "external"}
 
 
 def test_ac_1_1_bootstrap_created_an_active_global_admin(

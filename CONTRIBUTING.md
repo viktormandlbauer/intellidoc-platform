@@ -5,8 +5,8 @@ What the system does and why is in the [README](README.md) and [`docs/`](docs/).
 The conventions here are easy to change: change them in the same pull request that needs the change.
 Anything hard to reverse is recorded as an architectural decision in `docs/adr/` instead.
 
-> **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search and answer parts of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the answer model service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker, permission-filtered hybrid search (`POST /api/v1/search`) and generated answers with page-level sources (`POST /api/v1/answers`).
-> Uploaded documents are converted, chunked, embedded and indexed; the evaluation set and the load tests of phase 5 and the external answer provider (US-16) follow.
+> **Status:** phases 2 to 4 ([`mvp.md`](docs/mvp.md) §7) and the search and answer parts of phase 5 exist: PostgreSQL, RustFS, RabbitMQ, the embedding service, the answer model service, the migration job, the API with login, users, repositories, roles and documents (upload, list, download, deactivate), the outbox relay, the processing worker, permission-filtered hybrid search (`POST /api/v1/search`) generated answers with page-level sources (`POST /api/v1/answers`) and the external provider a Global Admin enables separately for answers and extraction (`/api/v1/settings/answer-provider` and `/extraction-provider`, US-16, US-25).
+> Uploaded documents are converted, chunked, embedded and indexed; the evaluation set and the load tests of phase 5 follow.
 > The web client (`web/`, [ADR-0013](docs/adr/0013-build-web-client-with-react-typescript-and-vite.md)) covers every role's workflows for the demo; it is served with the API on one origin over plain HTTP until phase 6 adds TLS to it as the reverse proxy of [ADR-0016](docs/adr/0016-use-caddy-as-reverse-proxy.md).
 > Folders and services of later phases are listed below but do not exist yet.
 
@@ -71,7 +71,7 @@ web/
   openapi.json     copy of the API's OpenAPI specification (scripts/export_openapi.py)
   src/api/         schema.d.ts generated from openapi.json, the fetch client (bearer token, 401 handling), shared queries
   src/auth/        login state and the role checks that decide which controls are shown
-  src/pages/       one component per route: search and answers, passage map, repositories, documents, PDF viewer, users
+  src/pages/       one component per route: search and answers, passage map, repositories, documents, PDF viewer, users, settings
   src/search/      filter state of the search and the context mutations of the search-and-ask pipeline
   src/map/         geometry, thresholds and colours of the passage map
   src/components/  layout, the panels of a repository (documents and upload, members, settings), search filters, context and answers, the passage map chart

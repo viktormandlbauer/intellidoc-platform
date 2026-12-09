@@ -17,6 +17,7 @@ from intellidoc_platform.application.contexts import (
 from intellidoc_platform.application.documents import DocumentView
 from intellidoc_platform.application.extraction import DocumentFieldsView
 from intellidoc_platform.application.maps import PassageMap
+from intellidoc_platform.application.providers import ProviderConnection, ProviderState
 from intellidoc_platform.application.repositories import RepositoryView
 from intellidoc_platform.application.search import (
     FieldKey,
@@ -53,6 +54,7 @@ from intellidoc_platform.domain.extraction import (
 )
 from intellidoc_platform.domain.fields import FieldType
 from intellidoc_platform.domain.maps import map_excerpt
+from intellidoc_platform.domain.providers import ModelProvider
 from intellidoc_platform.domain.repositories import REPOSITORY_NAME_MAX_LENGTH, Member, Role
 from intellidoc_platform.domain.search import (
     ANY_OF_MAX,
@@ -95,6 +97,61 @@ _USERNAME_DESCRIPTION = (
 
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
+    answer_provider: ModelProvider | None = Field(
+        default=None,
+        description="The provider that generates answers (REQ-ANS-5); null if the setting "
+        "cannot be read",
+    )
+    extraction_provider: ModelProvider | None = Field(
+        default=None,
+        description="The provider that extracts template fields (REQ-EXT-10); null if the "
+        "setting cannot be read",
+    )
+
+
+class ProviderConnectionResponse(BaseModel):
+    model: str
+    host: str = Field(description="Host name of the provider's API, e.g. api.scaleway.ai")
+
+    @classmethod
+    def from_connection(cls, connection: ProviderConnection) -> "ProviderConnectionResponse":
+        return cls(model=connection.model, host=connection.host)
+
+
+class ProviderResponse(BaseModel):
+    provider: ModelProvider = Field(description="The provider used for this purpose")
+    updated_by: UUID | None = Field(
+        description="The Global Admin who changed it last; null for the installation default"
+    )
+    updated_at: AwareDatetime
+    local: ProviderConnectionResponse | None = Field(
+        description="The local answer model; null if the operator left it out"
+    )
+    external: ProviderConnectionResponse | None = Field(
+        description="The external provider's connection; null if the operator configured none, "
+        "then it cannot be enabled"
+    )
+
+    @classmethod
+    def from_state(cls, state: ProviderState) -> "ProviderResponse":
+        local = state.connections.get(ModelProvider.LOCAL)
+        external = state.connections.get(ModelProvider.EXTERNAL)
+        return cls(
+            provider=state.provider,
+            updated_by=state.updated_by,
+            updated_at=state.updated_at,
+            local=ProviderConnectionResponse.from_connection(local) if local else None,
+            external=ProviderConnectionResponse.from_connection(external) if external else None,
+        )
+
+
+class ProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: ModelProvider = Field(
+        description="external sends the text of this purpose to the external provider; local "
+        "keeps it on the server"
+    )
 
 
 class TokenResponse(BaseModel):
