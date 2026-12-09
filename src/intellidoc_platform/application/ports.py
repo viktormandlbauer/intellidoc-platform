@@ -698,6 +698,16 @@ class PassageLayout(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class StoredSetting:
+    """A system-wide setting with who changed it last and when (diagrams/erd.md)."""
+
+    value: str
+    updated_by: UUID | None
+    """The Global Admin who changed it last; ``None`` for the migration's default."""
+    updated_at: datetime
+
+
 class SystemSettings(Protocol):
     """The system-wide settings in the metadata store (diagrams/erd.md, ``SYSTEM_SETTING``).
 
@@ -708,6 +718,15 @@ class SystemSettings(Protocol):
         """The value of the setting, ``None`` if it does not exist. Raises any error of the
         store; the caller fails closed.
         """
+        ...
+
+    def read(self, name: str) -> StoredSetting | None:
+        """The setting with who changed it last and when, ``None`` if it does not exist."""
+        ...
+
+    def put(self, name: str, value: str, *, updated_by: UUID, updated_at: datetime) -> None:
+        """Create or change the setting, committed when this returns. A value the store does
+        not allow for the setting raises."""
         ...
 
 
@@ -746,9 +765,8 @@ class ExtractionModelFailed(Exception):
 
 
 class ExtractionModel(Protocol):
-    """The local language model that fills a template's fields (ADR-0019, rule 4).
-
-    Never an external provider: document text stays inside the deployment (REQ-EXT-6).
+    """A language model that fills a template's fields (ADR-0019, rule 4): the local model, or
+    the external provider while a Global Admin has enabled it for extraction (ADR-0021).
     """
 
     def extract(

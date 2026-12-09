@@ -14,13 +14,13 @@ from pathlib import Path
 from types import FrameType
 
 from intellidoc_platform.adapters.inbound.worker.consumer import Handlers, JobConsumer
-from intellidoc_platform.adapters.outbound.answer.openai_chat import OpenAiChatModel
 from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
 from intellidoc_platform.adapters.outbound.language.lingua_detector import LinguaLanguageDetector
 from intellidoc_platform.adapters.outbound.parsing.child_process import (
     ChildProcessParser,
     docling_converter,
 )
+from intellidoc_platform.adapters.outbound.postgres.settings import PostgresSystemSettings
 from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
     PostgresUnitOfWork,
     create_database_engine,
@@ -36,6 +36,7 @@ from intellidoc_platform.application.processing import (
 from intellidoc_platform.bootstrap.background import PeriodicTask
 from intellidoc_platform.bootstrap.config import WorkerSettings, broker, object_store
 from intellidoc_platform.bootstrap.logs import configure_logging
+from intellidoc_platform.bootstrap.providers import Purpose, models
 from intellidoc_platform.domain.documents import JobKind, ProcessingJob
 
 logger = logging.getLogger(__name__)
@@ -78,13 +79,16 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         work_dir=Path(settings.work_dir) if settings.work_dir else None,
     )
     extraction_limits = settings.extraction_limits()
-    extraction_model = (
-        OpenAiChatModel(settings.answer_model_url, model=settings.answer_model)
-        if settings.answer_model_url
-        else None
-    )
+    # Providers with a configured connection; the extraction_provider setting chooses one per
+    # job (ADR-0021).
+    extraction_models = models(settings, Purpose.EXTRACTION)
     extractor = FieldExtractor(
-        unit_of_work, extraction_model, embedder, clock, limits=extraction_limits
+        unit_of_work,
+        PostgresSystemSettings(engine),
+        extraction_models,
+        embedder,
+        clock,
+        limits=extraction_limits,
     )
     processing_sweep = RecoverySweep(unit_of_work, clock, limits=limits)
     extraction_sweep = ExtractionRecoverySweep(unit_of_work, clock, limits=extraction_limits)
@@ -119,8 +123,8 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         sweep.stop()
         parser.close()
         embedder.close()
-        if extraction_model is not None:
-            extraction_model.close()
+        for model in extraction_models.values():
+            model.close()
         engine.dispose()
 
 

@@ -2,19 +2,31 @@
 
 import threading
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from uuid import UUID
 
-from intellidoc_platform.application.ports import AnswerModelFailed
-from intellidoc_platform.domain.answers import ANSWER_PROVIDER_SETTING, AnswerProvider, Prompt
+from intellidoc_platform.application.ports import AnswerModelFailed, StoredSetting
+from intellidoc_platform.domain.answers import Prompt
+from intellidoc_platform.domain.providers import PROVIDER_SETTINGS, ModelProvider
+
+MIGRATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+
+ALLOWED_VALUES = {name: frozenset(p.value for p in ModelProvider) for name in PROVIDER_SETTINGS}
+"""Values the store allows per setting, as the check constraint of the PostgreSQL table."""
 
 
 class InMemorySystemSettings:
-    """The settings after the migration: ``answer_provider`` is ``local``.
+    """The settings after the migrations: every provider setting is ``local``, set by nobody.
 
-    ``available = False`` simulates a store that cannot be read.
+    ``available = False`` simulates a store that can be neither read nor written.
     """
 
     def __init__(self) -> None:
-        self.values: dict[str, str] = {ANSWER_PROVIDER_SETTING: AnswerProvider.LOCAL.value}
+        self.values: dict[str, str] = {
+            name: ModelProvider.LOCAL.value for name in PROVIDER_SETTINGS
+        }
+        self.changes: dict[str, tuple[UUID | None, datetime]] = {}
+        """Who changed a setting last and when; the migration's default if missing."""
         self.available = True
         self.reads = 0
 
@@ -23,6 +35,22 @@ class InMemorySystemSettings:
         if not self.available:
             raise ConnectionError("simulated database failure")
         return self.values.get(name)
+
+    def read(self, name: str) -> StoredSetting | None:
+        value = self.get(name)
+        if value is None:
+            return None
+        updated_by, updated_at = self.changes.get(name, (None, MIGRATED_AT))
+        return StoredSetting(value=value, updated_by=updated_by, updated_at=updated_at)
+
+    def put(self, name: str, value: str, *, updated_by: UUID, updated_at: datetime) -> None:
+        if not self.available:
+            raise ConnectionError("simulated database failure")
+        allowed = ALLOWED_VALUES.get(name)
+        if allowed is not None and value not in allowed:
+            raise ValueError(f"{value!r} is not allowed for {name}")
+        self.values[name] = value
+        self.changes[name] = (updated_by, updated_at)
 
 
 def cite_first_passage(prompt: Prompt) -> str:

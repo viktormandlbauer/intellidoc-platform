@@ -19,11 +19,10 @@ from intellidoc_platform.application.ports import (
     AnswerModelFailed,
     SystemSettings,
 )
+from intellidoc_platform.application.providers import select_provider
 from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.domain.answers import (
-    ANSWER_PROVIDER_SETTING,
     REWRITE_MAX_TOKENS,
-    AnswerProvider,
     Prompt,
     PromptLimits,
     Source,
@@ -37,6 +36,7 @@ from intellidoc_platform.domain.answers import (
     standalone_question,
 )
 from intellidoc_platform.domain.errors import ServiceUnavailable
+from intellidoc_platform.domain.providers import ANSWER_PROVIDER_SETTING, ModelProvider
 from intellidoc_platform.domain.search import NO_FILTER, SearchFilter
 from intellidoc_platform.domain.users import Principal
 
@@ -170,7 +170,7 @@ class QuestionAnswering:
         self,
         search: DocumentSearch,
         settings: SystemSettings,
-        models: Mapping[AnswerProvider, AnswerModel],
+        models: Mapping[ModelProvider, AnswerModel],
         limits: AnswerLimits | None = None,
     ) -> None:
         """``models`` holds the providers whose connection is configured; a provider that is
@@ -304,17 +304,9 @@ class QuestionAnswering:
         Fails closed: if the setting cannot be read or names a provider without a configured
         connection, no model is called and the other provider is not used instead.
         """
-        try:
-            value = self._settings.get(ANSWER_PROVIDER_SETTING)
-        except Exception as error:
-            # Only the error type: messages can contain connection details.
-            logger.warning("Reading the answer provider setting failed: %s", type(error).__name__)
-            raise AnswerProviderUnavailable() from None
-        try:
-            provider = AnswerProvider(value or "")
-        except ValueError:
-            logger.warning("The answer provider setting has an unknown value")
-            raise AnswerProviderUnavailable() from None
+        provider = select_provider(self._settings, ANSWER_PROVIDER_SETTING)
+        if provider is None:
+            raise AnswerProviderUnavailable()
         model = self._models.get(provider)
         if model is None:
             logger.warning("The answer provider %s has no configured connection", provider)

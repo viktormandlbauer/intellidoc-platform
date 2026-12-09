@@ -11,7 +11,11 @@ def test_health_needs_no_authentication(api: Api) -> None:
     response = api.client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {
+        "status": "ok",
+        "answer_provider": "local",
+        "extraction_provider": "local",
+    }
 
 
 def test_health_returns_503_when_the_database_is_unreachable(api: Api) -> None:

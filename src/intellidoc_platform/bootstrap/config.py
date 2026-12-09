@@ -2,8 +2,9 @@
 
 from datetime import timedelta
 from typing import Self
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import MIN_SECRET_BYTES
@@ -65,7 +66,77 @@ class _EmbeddingSettings(_Settings):
     embedding_model: str = "BAAI/bge-m3"
 
 
-class ApiSettings(_QueueSettings, _EmbeddingSettings):
+class ModelProviderSettings(_Settings):
+    """The connections of the two model providers (ADR-0010, ADR-0021), configured by the
+    operator; a Global Admin chooses one per purpose.
+
+    The local answer model service serves answers and extraction; without its URL, a request
+    or job whose setting is "local" fails. The external provider needs URL and model; without
+    them it cannot be enabled. Extraction uses the same connection, with its own model if set.
+    """
+
+    answer_model_url: str | None = Field(
+        default=None, description="e.g. http://answer-model:8080/v1"
+    )
+    answer_model: str = "qwen3-4b-instruct-2507"
+    external_answer_url: str | None = Field(
+        default=None, description="HTTPS base URL, e.g. https://api.deepinfra.com/v1/openai"
+    )
+    external_answer_model: str | None = None
+    external_answer_api_key: SecretStr | None = None
+    external_extraction_model: str | None = Field(
+        default=None, description="Model for extraction; default: external_answer_model"
+    )
+
+    @field_validator(
+        "answer_model_url",
+        "external_answer_url",
+        "external_answer_model",
+        "external_answer_api_key",
+        "external_extraction_model",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        # compose.yaml passes unset variables as empty strings.
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def _external_connection_is_complete(self) -> Self:
+        url, model = self.external_answer_url, self.external_answer_model
+        if (url is None) != (model is None):
+            raise ValueError(
+                "Set both INTELLIDOC_EXTERNAL_ANSWER_URL and INTELLIDOC_EXTERNAL_ANSWER_MODEL, "
+                "or neither"
+            )
+        if url is not None:
+            parts = urlsplit(url)
+            # Passages leave the server only over TLS (ADR-0010).
+            if parts.scheme != "https" or not parts.hostname:
+                raise ValueError("INTELLIDOC_EXTERNAL_ANSWER_URL must be an https:// URL")
+            if parts.username or parts.password:
+                raise ValueError(
+                    "INTELLIDOC_EXTERNAL_ANSWER_URL must not contain credentials; "
+                    "use INTELLIDOC_EXTERNAL_ANSWER_API_KEY"
+                )
+        elif self.external_answer_api_key is not None or self.external_extraction_model:
+            raise ValueError(
+                "INTELLIDOC_EXTERNAL_ANSWER_API_KEY or INTELLIDOC_EXTERNAL_EXTRACTION_MODEL is "
+                "set without INTELLIDOC_EXTERNAL_ANSWER_URL"
+            )
+        return self
+
+    def external_models(self) -> tuple[str, str] | None:
+        """``(answer model, extraction model)`` of the configured connection, if any."""
+        if self.external_answer_url is None or self.external_answer_model is None:
+            return None
+        return (
+            self.external_answer_model,
+            self.external_extraction_model or self.external_answer_model,
+        )
+
+
+class ApiSettings(_QueueSettings, _EmbeddingSettings, ModelProviderSettings):
     jwt_secret: SecretStr = Field(min_length=MIN_SECRET_BYTES)
     token_lifetime_minutes: int = Field(default=60, ge=1)
     max_upload_bytes: int = Field(default=DEFAULT_MAX_UPLOAD_BYTES, ge=1)
@@ -76,12 +147,7 @@ class ApiSettings(_QueueSettings, _EmbeddingSettings):
     search_candidates: int = Field(default=Ranking().candidates, ge=1, le=1000)
     search_min_similarity: float = Field(default=Ranking().min_similarity, ge=-1, le=1)
 
-    # Answers (ADR-0010). The local answer model service; without a URL, answers return 503
-    # while the answer_provider setting is "local".
-    answer_model_url: str | None = Field(
-        default=None, description="e.g. http://answer-model:8080/v1"
-    )
-    answer_model: str = "qwen3-4b-instruct-2507"
+    # Answers (ADR-0010).
     answer_min_similarity: float = Field(default=DEFAULT_ANSWER_MIN_SIMILARITY, ge=-1, le=1)
     answer_max_passages: int = Field(default=PromptLimits().max_passages, ge=1, le=20)
     answer_token_budget: int = Field(default=PromptLimits().token_budget, ge=100, le=32000)
@@ -118,7 +184,7 @@ class ApiSettings(_QueueSettings, _EmbeddingSettings):
         )
 
 
-class WorkerSettings(_QueueSettings, _EmbeddingSettings):
+class WorkerSettings(_QueueSettings, _EmbeddingSettings, ModelProviderSettings):
     processing_timeout_seconds: int = Field(default=600, ge=1)
     lease_margin_seconds: int = Field(default=60, ge=0)
     recovery_sweep_seconds: float = Field(default=60, gt=0)
@@ -130,12 +196,8 @@ class WorkerSettings(_QueueSettings, _EmbeddingSettings):
     chunk_max_tokens: int = Field(default=512, ge=64, le=8192)
     chunk_tokenizer_path: str = "/opt/docling-models/bge-m3-tokenizer"
 
-    # Field extraction with the local model only (ADR-0019); without a URL, extractions fail
-    # with "no extraction model is configured".
-    answer_model_url: str | None = Field(
-        default=None, description="e.g. http://answer-model:8080/v1"
-    )
-    answer_model: str = "qwen3-4b-instruct-2507"
+    # Field extraction with the local model (ADR-0019) or, while a Global Admin has enabled it,
+    # the external provider (ADR-0021); a job whose provider has no connection fails.
     extraction_timeout_seconds: int = Field(default=300, ge=1)
     extraction_text_budget: int = Field(default=DEFAULT_TEXT_BUDGET, ge=500, le=100_000)
     extraction_max_tokens: int = Field(default=DEFAULT_EXTRACTION_MAX_TOKENS, ge=64, le=8192)

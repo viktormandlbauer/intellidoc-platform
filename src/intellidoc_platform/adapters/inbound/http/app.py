@@ -19,6 +19,7 @@ from intellidoc_platform.adapters.inbound.http.routers import (
     maps,
     repositories,
     search,
+    settings,
     templates,
     users,
 )
@@ -65,6 +66,7 @@ def create_app(
         templates.router,
         templates.repository_templates,
         extraction.router,
+        settings.router,
     ):
         app.include_router(router, prefix=API_PREFIX)
     return app

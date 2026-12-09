@@ -887,7 +887,47 @@ ADR-0017 rule 10 and REQ-CTX-4 were changed: a context's filter is `chosen`, the
 - A context larger than the prompt budget is cut by rank; is that acceptable, or should large contexts be summarised first?
 - Is the rewrite good enough with Qwen3-4B, and how long does it add on the demo hardware (NFR-9)?
 
-## 22. Lessons learned [Team]
+## 22. External provider for answers and extraction (US-16, US-25)
+
+Requested because local CPU is too slow for answers: configure an external answer provider with the Global Admin switch of ADR-0010.
+Scaleway Generative APIs was considered first; the user chose DeepInfra with `mistralai/Mistral-Small-3.2-24B-Instruct-2506`, a model without reasoning, which the adapter needs because it sends no `reasoning_effort` and caps the output tokens.
+Generated with Claude Code (Opus 5.5).
+
+- **Connection (operator):** `INTELLIDOC_EXTERNAL_ANSWER_URL`, `_MODEL` and `_API_KEY`, passed to the API only, never to the worker; URL and model are set together, the URL must be `https://` without credentials, empty variables count as unset.
+- **Setting (Global Admin):** `GET`/`PUT /api/v1/settings/answer-provider` with 403 for other roles and 409 for `external` without a connection; `local` can always be set, also without a local model.
+  The response shows who changed it and when, and only model and host of each connection; every change is logged at WARNING as a security event.
+  `SystemSettings` gained `read` and `put`; `/health` shows the active provider (null if unreadable).
+- **Web client:** a Settings page for Global Admins with a confirmation that names the host and what leaves the server.
+- **Tests:** unit tests through the API with one recording model per provider (default, roles, 409, switching both ways, follow-ups and streaming, the permission filter, audit fields, log, 503, health), configuration tests, `read`/`put` contract tests on both adapters; the `AnswerModel` contract suite takes `INTELLIDOC_TEST_ANSWER_MODEL` and `_API_KEY`, so it can run against Scaleway.
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Health | Shows the active provider without authentication, as ADR-0010 says | Discloses to anyone whether passages leave the server |
+| TLS | `https://` is required for the external URL | A provider in the company network over plain HTTP is refused |
+| Provider location | DeepInfra's serverless API runs in US data centres; ADR-0010 prefers EU-hosted providers | Passages leave the EU; check DeepInfra's data processing terms (no storage on disk and no training on inputs of open models, per its docs) before enabling |
+| Visibility to readers | Readers are not told which provider answered | Users may want to know before asking about sensitive documents |
+
+Extended in the same session at the user's request, because extraction on CPU is slow too: the external provider can also extract template fields, with a separate switch the user chose over one switch for both (US-25, REQ-EXT-10, ADR-0021, amending ADR-0019 rule 4).
+
+- **Setting:** migration v0010 adds `extraction_provider = local` with its own check constraint; `GET`/`PUT /api/v1/settings/extraction-provider` and the health endpoint as for answers; `AnswerProvider` became `ModelProvider` and the use case one `ProviderSettings` class per setting.
+- **Worker:** gets the same connection variables (a shared compose anchor) and an optional `INTELLIDOC_EXTERNAL_EXTRACTION_MODEL`; `FieldExtractor` reads the setting after claiming each job and fails closed without a model call if it cannot be read or names a provider without a connection.
+- **Web client:** a second card on the Settings page whose confirmation says that the first pages of every document with a template leave the server.
+- **Tests:** unit tests for default, roles, 409, switching both ways per job, independence from the answer setting, an unreadable setting and a missing worker connection; contract and migration tests for the second row and constraint on PostgreSQL.
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Same connection | Extraction reuses the answer provider's URL and key, with an optional own model | A separate provider for extraction would need more variables |
+| Running jobs | A job already sent to a model finishes there after a switch | Disabling stops the next job, not the one in flight |
+| Old values | Values extracted before a switch are not re-extracted | Quality differs between documents until they are restarted |
+
+### 22.1 [Team assessment]
+
+- Has the `AnswerModel` contract run against DeepInfra passed with the chosen model?
+- Is a US-hosted provider acceptable, or is an EU provider (Scaleway, Mistral AI) required? This weighs more for extraction, which sends the first pages of every document.
+- Does the chosen DeepInfra model return valid structured output for our templates, and are its values better than the local model's (NFR-10)?
+- Do the answers' citations hold up with the external model (NFR-3)?
+
+## 23. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

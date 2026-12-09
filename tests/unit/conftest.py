@@ -37,17 +37,22 @@ from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.extraction import DocumentFields
 from intellidoc_platform.application.maps import MapThresholds, PassageMapping
 from intellidoc_platform.application.ports import UnitOfWork
+from intellidoc_platform.application.providers import ProviderConnection, ProviderSettings
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.templates import TemplateManagement
 from intellidoc_platform.application.users import UserManagement
-from intellidoc_platform.domain.answers import AnswerProvider
 from intellidoc_platform.domain.documents import (
     Chunk,
     Document,
     ProcessingStatus,
     TextSearchConfig,
     original_key,
+)
+from intellidoc_platform.domain.providers import (
+    ANSWER_PROVIDER_SETTING,
+    EXTRACTION_PROVIDER_SETTING,
+    ModelProvider,
 )
 from intellidoc_platform.domain.repositories import Repository, RepositoryName, Role
 from intellidoc_platform.domain.users import User
@@ -60,6 +65,10 @@ ROOT = "http://testserver"
 MAX_UPLOAD_BYTES = 256 * 1024
 # Answers generated at the same time (ADR-0010).
 ANSWER_CONCURRENCY = 2
+# The connections the operator configured in tests (US-16, US-25).
+LOCAL_CONNECTION = ProviderConnection(model="qwen3-4b-instruct-2507", host="answer-model")
+EXTERNAL_CONNECTION = ProviderConnection(model="mistral-small", host="api.deepinfra.com")
+EXTERNAL_EXTRACTION_CONNECTION = ProviderConnection(model="qwen3-235b", host="api.deepinfra.com")
 
 
 class SpyHasher:
@@ -106,6 +115,8 @@ class Api:
     search_metadata: SwitchableUnitOfWork
     layout: InMemoryLayout
     answer_model: RecordingAnswerModel
+    external_model: RecordingAnswerModel
+    """Configured only if the ``external_configured`` fixture is true (US-16, US-25)."""
     system_settings: InMemorySystemSettings
     upload_dir: Path
     users: dict[str, User]
@@ -178,7 +189,13 @@ def d1_chunks(document_id: UUID, embedder: HashingEmbedder) -> list[Chunk]:
 
 
 @pytest.fixture
-def api(tmp_path: Path) -> Iterator[Api]:
+def external_configured() -> bool:
+    """Whether the operator configured an external provider; overridden by US-16 tests."""
+    return False
+
+
+@pytest.fixture
+def api(tmp_path: Path, external_configured: bool) -> Iterator[Api]:
     store = InMemoryStore()
     objects = InMemoryObjectStore()
     transaction_status = InMemoryTransactionStatus(store)
@@ -200,10 +217,20 @@ def api(tmp_path: Path) -> Iterator[Api]:
         clock=clock,
         unit_of_work=store.unit_of_work,
     )
+    external_model = RecordingAnswerModel()
+    models = {ModelProvider.LOCAL: answer_model}
+    connections = {ModelProvider.LOCAL: LOCAL_CONNECTION}
+    if external_configured:
+        models[ModelProvider.EXTERNAL] = external_model
+        connections[ModelProvider.EXTERNAL] = EXTERNAL_CONNECTION
+    extraction_connections = {
+        **connections,
+        **({ModelProvider.EXTERNAL: EXTERNAL_EXTRACTION_CONNECTION} if external_configured else {}),
+    }
     answers = QuestionAnswering(
         search,
         system_settings,
-        {AnswerProvider.LOCAL: answer_model},
+        models,
         AnswerLimits(concurrency=ANSWER_CONCURRENCY),
     )
     services = ApiServices(
@@ -223,6 +250,20 @@ def api(tmp_path: Path) -> Iterator[Api]:
         ),
         search=search,
         answers=answers,
+        answer_provider=ProviderSettings(
+            system_settings,
+            clock,
+            connections,
+            setting=ANSWER_PROVIDER_SETTING,
+            purpose="answers",
+        ),
+        extraction_provider=ProviderSettings(
+            system_settings,
+            clock,
+            extraction_connections,
+            setting=EXTRACTION_PROVIDER_SETTING,
+            purpose="extraction",
+        ),
         contexts=ContextManagement(store.unit_of_work, clock, answers),
         maps=PassageMapping(
             search_metadata,
@@ -284,6 +325,7 @@ def api(tmp_path: Path) -> Iterator[Api]:
             search_metadata=search_metadata,
             layout=layout,
             answer_model=answer_model,
+            external_model=external_model,
             system_settings=system_settings,
             upload_dir=upload_dir,
             users=users,

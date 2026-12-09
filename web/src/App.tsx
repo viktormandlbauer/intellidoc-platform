@@ -9,6 +9,7 @@ import { MapPage } from './pages/MapPage'
 import { RepositoriesPage } from './pages/RepositoriesPage'
 import { RepositoryPage } from './pages/RepositoryPage'
 import { TemplatesPage } from './pages/TemplatesPage'
+import { SettingsPage } from './pages/SettingsPage'
 import { UsersPage } from './pages/UsersPage'
 
 const DocumentViewerPage = lazy(() =>
@@ -56,6 +57,7 @@ export function App() {
           }
         />
         {user.is_global_admin && <Route path="users" element={<UsersPage />} />}
+        {user.is_global_admin && <Route path="settings" element={<SettingsPage />} />}
       </Route>
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route path="*" element={<Navigate to="/" replace />} />

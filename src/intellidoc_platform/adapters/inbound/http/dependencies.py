@@ -15,6 +15,7 @@ from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.extraction import DocumentFields
 from intellidoc_platform.application.maps import PassageMapping
 from intellidoc_platform.application.ports import Authenticator, Clock, HealthProbe
+from intellidoc_platform.application.providers import ProviderSettings
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.templates import TemplateManagement
@@ -36,6 +37,8 @@ class ApiServices:
     documents: DocumentManagement
     search: DocumentSearch
     answers: QuestionAnswering
+    answer_provider: ProviderSettings
+    extraction_provider: ProviderSettings
     contexts: ContextManagement
     maps: PassageMapping
     templates: TemplateManagement

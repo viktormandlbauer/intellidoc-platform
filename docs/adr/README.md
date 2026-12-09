@@ -50,3 +50,4 @@ Conventions that are easy to change (logging library, endpoint naming, linting) 
 | [0018](0018-lay-out-the-passage-map-with-umap-in-the-api.md) | Lay out the passage map with UMAP in the API | proposed | – |
 | [0019](0019-extract-template-fields-with-the-local-model-after-indexing.md) | Extract template fields with the local model after indexing | proposed | – |
 | [0020](0020-stream-answers-and-rewrite-follow-up-questions.md) | Stream answers and rewrite follow-up questions | proposed | – |
+| [0021](0021-allow-the-external-provider-for-extraction-with-a-separate-switch.md) | Allow the external provider for extraction with a separate switch | proposed | – |

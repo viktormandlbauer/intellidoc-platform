@@ -23,6 +23,7 @@ from intellidoc_platform.domain.documents import (
     TextSearchConfig,
 )
 from intellidoc_platform.domain.extraction import NO_MODEL_MESSAGE
+from intellidoc_platform.domain.providers import ModelProvider
 from tests.pdfs import pdf_bytes
 from tests.unit.conftest import Api
 
@@ -99,7 +100,10 @@ def _fields(api: Api, document_id: UUID | str, user: str = "carol") -> Any:
 
 def _extract(api: Api, model: RecordingExtractionModel | None) -> list[ExtractionOutcome]:
     """Run every queued extraction job, as the worker would."""
-    extractor = FieldExtractor(api.store.unit_of_work, model, api.embedder, api.clock)
+    models = {ModelProvider.LOCAL: model} if model is not None else {}
+    extractor = FieldExtractor(
+        api.store.unit_of_work, api.system_settings, models, api.embedder, api.clock
+    )
     jobs = [job.job for job in list(api.store.outbox.values()) if job.kind is JobKind.EXTRACT]
     return [extractor.extract(job) for job in jobs]
 

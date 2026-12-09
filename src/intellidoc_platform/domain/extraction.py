@@ -508,6 +508,8 @@ class ExtractionStatus(StrEnum):
 
 
 NO_MODEL_MESSAGE = "no extraction model is configured"
+NO_EXTERNAL_MODEL_MESSAGE = "no connection to the external provider is configured for extraction"
+NO_PROVIDER_MESSAGE = "the extraction provider cannot be determined"
 
 
 @dataclass

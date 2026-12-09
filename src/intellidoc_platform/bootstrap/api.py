@@ -11,7 +11,6 @@ from fastapi import FastAPI
 
 from intellidoc_platform.adapters.inbound.http.app import create_app as create_http_app
 from intellidoc_platform.adapters.inbound.http.dependencies import ApiServices
-from intellidoc_platform.adapters.outbound.answer.openai_chat import OpenAiChatModel
 from intellidoc_platform.adapters.outbound.auth.argon2_hasher import Argon2PasswordHasher
 from intellidoc_platform.adapters.outbound.auth.jwt_tokens import JwtTokens
 from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
@@ -34,6 +33,7 @@ from intellidoc_platform.application.documents import DocumentManagement
 from intellidoc_platform.application.extraction import DocumentFields
 from intellidoc_platform.application.maps import MapThresholds, PassageMapping
 from intellidoc_platform.application.processing import OutboxRelay
+from intellidoc_platform.application.providers import ProviderSettings
 from intellidoc_platform.application.repositories import RepositoryManagement
 from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.templates import TemplateManagement
@@ -41,7 +41,11 @@ from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.bootstrap.background import PeriodicTask
 from intellidoc_platform.bootstrap.config import ApiSettings, broker, object_store
 from intellidoc_platform.bootstrap.logs import configure_logging
-from intellidoc_platform.domain.answers import AnswerProvider
+from intellidoc_platform.bootstrap.providers import Purpose, connections, models
+from intellidoc_platform.domain.providers import (
+    ANSWER_PROVIDER_SETTING,
+    EXTRACTION_PROVIDER_SETTING,
+)
 
 # Seconds between deletions of published outbox rows older than the retention period.
 OUTBOX_CLEANUP_SECONDS = 60
@@ -84,15 +88,13 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         embedding_timeout=settings.search_embedding_timeout_seconds,
         max_passages=settings.map_max_passages,
     )
-    # Providers with a configured connection (ADR-0010); the external provider follows with US-16.
-    answer_models: dict[AnswerProvider, OpenAiChatModel] = {}
-    if settings.answer_model_url:
-        answer_models[AnswerProvider.LOCAL] = OpenAiChatModel(
-            settings.answer_model_url, model=settings.answer_model
-        )
+    # Providers with a configured connection (ADR-0010, ADR-0021); a Global Admin chooses one per
+    # purpose. The API calls only the answer models; the worker extracts.
+    answer_models = models(settings, Purpose.ANSWERS)
+    system_settings = PostgresSystemSettings(engine)
     answers = QuestionAnswering(
         search,
-        PostgresSystemSettings(engine),
+        system_settings,
         answer_models,
         settings.answer_limits(),
     )
@@ -113,6 +115,20 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         ),
         search=search,
         answers=answers,
+        answer_provider=ProviderSettings(
+            system_settings,
+            clock,
+            connections(settings, Purpose.ANSWERS),
+            setting=ANSWER_PROVIDER_SETTING,
+            purpose="answers",
+        ),
+        extraction_provider=ProviderSettings(
+            system_settings,
+            clock,
+            connections(settings, Purpose.EXTRACTION),
+            setting=EXTRACTION_PROVIDER_SETTING,
+            purpose="extraction",
+        ),
         contexts=ContextManagement(unit_of_work, clock, answers),
         maps=maps,
         templates=TemplateManagement(unit_of_work, clock),

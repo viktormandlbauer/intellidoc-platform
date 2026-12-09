@@ -35,6 +35,13 @@ def ensure_can_manage_users(principal: Principal) -> None:
         raise Forbidden("Only a Global Admin can manage users.")
 
 
+def ensure_can_manage_model_providers(principal: Principal) -> None:
+    """Only a Global Admin reads and changes the providers of answers and extraction
+    (REQ-ANS-5, REQ-EXT-10)."""
+    if not principal.is_global_admin:
+        raise Forbidden("Only a Global Admin can manage the model providers.")
+
+
 def ensure_can_create_repository(principal: Principal) -> None:
     """Only a Global Admin creates repositories (REQ-REP-1)."""
     if not principal.is_global_admin:
