@@ -3,7 +3,15 @@
 # built, so the service needs no internet access at run time (assumption A-6).
 # Build from the repository root: docker build -f docker/embedding.Dockerfile .
 
-FROM ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1
+# text-embeddings-inference publishes its CPU image per architecture under separate tags, both with
+# the ONNX backend. The base follows the build platform, so on Apple Silicon the service runs
+# natively instead of emulated as amd64; both return the same vectors. Keep both tags at the same
+# version.
+FROM ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1 AS base-amd64
+FROM ghcr.io/huggingface/text-embeddings-inference:cpu-arm64-1.10.1 AS base-arm64
+
+# TARGETARCH is set by BuildKit: amd64 or arm64.
+FROM base-${TARGETARCH}
 
 # Security fixes that Debian published after the base image was built; the Trivy scan in dependencies.yml checks for them.
 RUN apt-get update \
