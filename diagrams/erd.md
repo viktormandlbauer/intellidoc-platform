@@ -86,8 +86,12 @@ erDiagram
         id id PK
         id document_id FK
         integer seq "Order within the document, unique per document"
-        integer page "Lowest page of the passage"
-        text text "Passage, headings prepended"
+        integer page "PDF page of the passage"
+        text text "Page evidence or searchable extracted fields"
+        jsonb boxes "Normalized PDF rectangles"
+        string content_type "Docling item label"
+        text context_text "Retrieval context separate from evidence"
+        integer embedding_version "1 legacy, 2 page-aware, 3 with local summary"
         string[] headings "Section headings above the passage"
         string text_search_config "german, english or simple"
         tsvector tsv "Built with text_search_config"

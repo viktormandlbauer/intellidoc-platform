@@ -64,6 +64,7 @@ from intellidoc_platform.domain.extraction import (
     Template,
     extraction_request,
     fields_chunk_text,
+    format_value,
     manual_value,
     merge_values,
     outdated,
@@ -105,7 +106,9 @@ def fields_chunk(
     embedding, model = None, None
     if embedder is not None and timeout > 0:
         try:
-            (embedding,) = embedder.embed_passages([text], timeout=timeout)
+            # Keep labels and the template name searchable lexically, outside the vector.
+            keywords = "\n".join(format_value(v.value) for v in values if template.field(v.key))
+            (embedding,) = embedder.embed_passages([keywords], timeout=timeout)
             model = embedder.model
         except (EmbeddingFailed, ValueError) as error:
             logger.warning("Embedding the fields of document %s failed: %s", document_id, error)

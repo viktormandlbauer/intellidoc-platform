@@ -258,6 +258,13 @@ def test_replace_replaces_all_chunks_of_a_document(
         uow.commit()
 
     new = _chunks(document.id, "Vertrag", "Kündigung")
+    new[0] = replace(
+        new[0],
+        context_text="contract.pdf",
+        content_type="table",
+        boxes=((0.1, 0.2, 0.8, 0.4),),
+        embedding_version=2,
+    )
     with unit_of_work() as uow:
         uow.chunks.replace(document.id, new)
         uow.commit()

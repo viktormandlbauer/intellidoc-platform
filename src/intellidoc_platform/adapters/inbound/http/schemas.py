@@ -1027,6 +1027,15 @@ class AnswerSourceResponse(BaseModel):
     repository_name: str
     page: int = Field(description="Page of the passage (1-based)")
     cited: bool = Field(description="Whether the answer cites this passage")
+    passage_id: UUID | None = None
+    boxes: list[tuple[float, float, float, float]] = Field(
+        default_factory=list,
+        description="Passage rectangles as page fractions from top left (left, top, right, bottom)",
+    )
+    quote: str | None = Field(default=None, description="Verbatim evidence located in this passage")
+    supported: bool | None = Field(
+        default=None, description="Local citation review, null if unconfirmed"
+    )
 
     @classmethod
     def from_source(cls, source: Source) -> "AnswerSourceResponse":
@@ -1038,6 +1047,10 @@ class AnswerSourceResponse(BaseModel):
             repository_name=source.repository_name,
             page=source.page,
             cited=source.cited,
+            passage_id=source.passage_id,
+            boxes=list(source.boxes),
+            quote=source.quote,
+            supported=source.supported,
         )
 
 

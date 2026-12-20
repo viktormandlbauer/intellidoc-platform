@@ -214,12 +214,32 @@ def test_ac_7_6_d1_appears_exactly_once(world: World) -> None:
 def test_search_finds_d1_by_meaning_across_languages(world: World) -> None:
     """Semantic part of REQ-SRCH-2 and REQ-SRCH-5 with the real model (not AC-7.2, whose
     paraphrase comes from the NFR-3 evaluation set)."""
+    # Without a template the text vectors are available only for passage retrieval.
+    assert _semantic(lambda: world.search("carol", PARAPHRASE))["items"] == []
+    template = world.client.post(
+        f"/repositories/{world.r1}/templates",
+        json={"name": "Contract", "fields": [{"key": "topic", "label": "Topic", "type": "text"}]},
+        headers=world.headers["alice"],
+    )
+    assert template.status_code == 201, template.text
+    path = f"/documents/{world.d1}/extraction"
+    assigned = world.client.put(
+        f"{path}/template",
+        json={"template_id": template.json()["id"]},
+        headers=world.headers["bob"],
+    )
+    assert assigned.status_code == 200, assigned.text
+    corrected = world.client.put(
+        f"{path}/values/topic", json={"value": TERMINATION}, headers=world.headers["bob"]
+    )
+    assert corrected.status_code == 200, corrected.text
     body = _semantic(lambda: world.search("carol", PARAPHRASE))
 
     ids = [hit["document_id"] for hit in body["items"]]
     assert world.d1 in ids[:10]
     hit = body["items"][ids.index(world.d1)]
-    assert hit["page"] == 2
+    assert hit["passage_id"] is None
+    assert TERMINATION in hit["excerpt"]
     # dave finds nothing from R1 by meaning either (AC-8.1).
     assert world.d1 not in world.ids("dave", PARAPHRASE)
 

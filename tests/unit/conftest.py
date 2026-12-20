@@ -43,7 +43,9 @@ from intellidoc_platform.application.search import DocumentSearch
 from intellidoc_platform.application.templates import TemplateManagement
 from intellidoc_platform.application.users import UserManagement
 from intellidoc_platform.domain.documents import (
+    FIELDS_CHUNK_SEQ,
     Chunk,
+    ChunkKind,
     Document,
     ProcessingStatus,
     TextSearchConfig,
@@ -332,3 +334,27 @@ def api(tmp_path: Path, external_configured: bool) -> Iterator[Api]:
             repositories=repositories,
             documents={"D1": d1},
         )
+
+
+def add_d1_keywords(api: Api, query: str) -> None:
+    """Give D1 a field vector distinct from all its passage vectors."""
+    keywords = "Kündigung, Frist, Vertragsende"
+    api.embedder.aliases[query] = keywords
+    document_id = api.documents["D1"].id
+    with api.store.unit_of_work() as uow:
+        uow.chunks.replace_fields(
+            document_id,
+            Chunk(
+                id=uuid4(),
+                document_id=document_id,
+                seq=FIELDS_CHUNK_SEQ,
+                page=2,
+                text=f"Thema: {keywords}",
+                headings=(),
+                text_search_config=TextSearchConfig.GERMAN,
+                embedding=hash_vector(keywords),
+                embedding_model=api.embedder.model,
+                kind=ChunkKind.FIELDS,
+            ),
+        )
+        uow.commit()

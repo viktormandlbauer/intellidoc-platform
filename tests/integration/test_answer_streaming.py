@@ -42,7 +42,7 @@ def _events(world: World, actor: str, path: str, body: dict[str, Any]) -> list[t
 def _passage_on_page_2(world: World) -> str:
     """The passage of D1's termination clause, as carol's search returns it."""
     for _ in range(5):
-        response = world.search("carol", PARAPHRASE)
+        response = world.search("carol", "Quartalsende")
         assert response.status_code == 200, response.text
         body = response.json()
         hits = [hit for hit in body["items"] if hit["document_id"] == world.d1]
@@ -51,7 +51,7 @@ def _passage_on_page_2(world: World) -> str:
             assert hits[0]["passage_id"]
             passage: str = hits[0]["passage_id"]
             return passage
-    pytest.fail("the paraphrase never found D1 by meaning in time")
+    pytest.fail("the termination clause was not found")
 
 
 def _context(world: World, actor: str) -> str:

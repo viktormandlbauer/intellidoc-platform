@@ -10,3 +10,12 @@
   background-color: color-mix(in srgb, var(--mantine-color-orange-5) 45%, transparent);
   outline: 2px solid var(--mantine-color-orange-6);
 }
+
+/* Page-relative passage bounds also work for scans without a PDF text layer. */
+.evidence {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  background: color-mix(in srgb, var(--mantine-color-orange-5) 18%, transparent);
+  outline: 1px solid var(--mantine-color-orange-6);
+}

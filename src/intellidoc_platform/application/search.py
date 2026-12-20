@@ -232,6 +232,17 @@ class DocumentSearch:
         passages = self._index.passages(scope, search_query, filters=filters, limit=limit)
         return PassageResult(passages=passages, semantic=semantic)
 
+    def neighbors(
+        self, principal: Principal, seeds: list[Passage], filters: SearchFilter
+    ) -> list[Passage]:
+        if not seeds or filters.chosen or filters.chunk_ids is not None:
+            return []
+        scope = self._scope(principal, {p.repository_id for p in seeds})
+        if scope is None:
+            return []
+        rows = self._index.neighbors(scope, seeds, filters)
+        return sorted(rows, key=lambda p: (str(p.document_id), p.seq))
+
     def _fields(
         self, scope: RepositoryScope, filters: SearchFilter, request: FieldRequest
     ) -> tuple[SearchFilter, ResultOptions]:

@@ -536,6 +536,13 @@ class InMemoryChunkRepository:
         fields = [c for c in self._tables.chunks(document_id) if c.kind is ChunkKind.FIELDS]
         self._changes.chunks[document_id] = sorted([*fields, *chunks], key=lambda c: c.seq)
 
+    def can_refresh_passages(self, document_id: UUID, *, target_version: int = 2) -> bool:
+        rows = [c for c in self._tables.chunks(document_id) if c.kind is ChunkKind.TEXT]
+        saved = {chunk_id for _, chunk_id in self._tables.context_passages()}
+        return bool(rows) and all(
+            c.embedding_version < target_version and c.id not in saved for c in rows
+        )
+
     def replace_fields(self, document_id: UUID, chunk: Chunk | None) -> None:
         if chunk is not None and (
             chunk.document_id != document_id or chunk.kind is not ChunkKind.FIELDS

@@ -1012,6 +1012,28 @@ export interface components {
              * @description Whether the answer cites this passage
              */
             cited: boolean;
+            /** Passage Id */
+            passage_id?: string | null;
+            /**
+             * Boxes
+             * @description Passage rectangles as page fractions from top left (left, top, right, bottom)
+             */
+            boxes?: [
+                number,
+                number,
+                number,
+                number
+            ][];
+            /**
+             * Quote
+             * @description Verbatim evidence located in this passage
+             */
+            quote?: string | null;
+            /**
+             * Supported
+             * @description Local citation review, null if unconfirmed
+             */
+            supported?: boolean | null;
         };
         /** Body_login_api_v1_auth_token_post */
         Body_login_api_v1_auth_token_post: {

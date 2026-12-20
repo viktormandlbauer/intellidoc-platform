@@ -6,7 +6,7 @@ parser is a scripted fake. Kills of real processes are in tests/contract and tes
 
 import hashlib
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -227,9 +227,14 @@ def test_ac_5_4_status_passes_through_processing_and_is_indexed(pipeline: Pipeli
         (1, 2, TextSearchConfig.GERMAN),
     ]
     assert stored[1].headings == ("Kündigung",)
-    # Each chunk carries the vector of its own text and the model that produced it.
-    assert pipeline.embedder.calls == [[c.text for c in pipeline.parser.chunks]]
-    assert [c.embedding for c in stored] == [hash_vector(c.text) for c in stored]
+    assert stored[0].context_text == "contract.pdf\nR"
+    assert stored[1].context_text == "contract.pdf"
+    assert all(c.embedding_version == 2 for c in stored)
+    assert pipeline.embedder.calls == [[f"{c.context_text}\n{c.text}" for c in stored]]
+    assert [c.text for c in stored] == [p.text for p in pipeline.parser.chunks]
+    assert [c.embedding for c in stored] == [
+        hash_vector(f"{c.context_text}\n{c.text}") for c in stored
+    ]
     assert {c.embedding_model for c in stored} == {HashingEmbedder.model}
     # The parser got the stored original and the whole timeout.
     assert pipeline.parser.sources == [ORIGINAL]
@@ -285,7 +290,9 @@ def test_reprocessing_replaces_the_chunks(pipeline: Pipeline) -> None:
     assert pipeline.chunks(document_id) == [c.text for c in pipeline.parser.chunks]
     stored = pipeline.store.chunks[document_id]
     assert {c.embedding_model for c in stored} == {HashingEmbedder.model}
-    assert [c.embedding for c in stored] == [hash_vector(c.text) for c in stored]
+    assert [c.embedding for c in stored] == [
+        hash_vector(f"{c.context_text}\n{c.text}") for c in stored
+    ]
 
 
 def test_indexing_queues_the_extraction_and_keeps_the_fields_chunk(pipeline: Pipeline) -> None:
@@ -662,3 +669,59 @@ def _crash() -> None:
 
 def _assert(condition: bool) -> None:
     assert condition
+
+
+def test_local_summary_only_enriches_embeddings(pipeline: Pipeline) -> None:
+    from intellidoc_platform.adapters.outbound.memory.extraction import RecordingExtractionModel
+
+    model = RecordingExtractionModel(lambda _: {"summary": "A contract about spare parts"})
+    processor = DocumentProcessor(
+        pipeline.store.unit_of_work,
+        pipeline.objects,
+        pipeline.parser,
+        FixedLanguageDetector(TextSearchConfig.GERMAN),
+        pipeline.embedder,
+        pipeline.clock,
+        limits=LIMITS,
+        context_model=model,
+    )
+    document = pipeline.upload()
+    assert processor.process(pipeline.deliver()) is ProcessingOutcome.INDEXED
+    assert len(model.calls) == 1
+    assert model.schemas[0]["properties"] == {
+        "summary": {"type": "string", "minLength": 1, "maxLength": 240}
+    }
+    for chunk in pipeline.store.chunks[document]:
+        assert chunk.embedding_version == 3
+        assert "spare parts" in chunk.context_text
+        assert "spare parts" not in chunk.text
+    model.available = False
+    second = pipeline.upload()
+    assert processor.process(pipeline.deliver()) is ProcessingOutcome.INDEXED
+    original = pipeline.store.chunks[second]
+    assert all("spare parts" not in c.context_text for c in original)
+    assert not processor.refresh_passages(second)
+    assert pipeline.store.chunks[second] == original
+    model.available = True
+    assert processor.refresh_passages(second)
+    assert all(c.embedding_version == 3 for c in pipeline.store.chunks[second])
+    assert not processor.refresh_passages(second)
+
+
+def test_legacy_refresh_swaps_only_after_success_and_only_once(pipeline: Pipeline) -> None:
+    document = pipeline.upload()
+    processor = pipeline.processor
+    assert not processor.refresh_passages(document)
+    assert processor.process(pipeline.deliver()) is ProcessingOutcome.INDEXED
+    legacy = [replace(c, embedding_version=1) for c in pipeline.store.chunks[document]]
+    with pipeline.store.unit_of_work() as uow:
+        uow.chunks.replace(document, legacy)
+        uow.commit()
+    pipeline.embedder.available = False
+    assert not processor.refresh_passages(document)
+    assert pipeline.store.chunks[document] == legacy
+    pipeline.embedder.available = True
+    assert processor.refresh_passages(document)
+    assert all(c.embedding_version == 2 for c in pipeline.store.chunks[document])
+    assert not processor.refresh_passages(document)
+    assert pipeline.document(document).processing_status is ProcessingStatus.INDEXED

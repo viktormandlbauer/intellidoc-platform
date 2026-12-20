@@ -4,6 +4,7 @@ Consumes processing and extraction jobs and dead-lettered jobs, and runs the rec
 startup and periodically. Run with ``python -m intellidoc_platform.bootstrap.worker``.
 """
 
+import argparse
 import functools
 import logging
 import signal
@@ -12,6 +13,7 @@ import threading
 from datetime import timedelta
 from pathlib import Path
 from types import FrameType
+from uuid import UUID
 
 from intellidoc_platform.adapters.inbound.worker.consumer import Handlers, JobConsumer
 from intellidoc_platform.adapters.outbound.embedding.tei import TeiEmbedder
@@ -38,11 +40,12 @@ from intellidoc_platform.bootstrap.config import WorkerSettings, broker, object_
 from intellidoc_platform.bootstrap.logs import configure_logging
 from intellidoc_platform.bootstrap.providers import Purpose, models
 from intellidoc_platform.domain.documents import JobKind, ProcessingJob
+from intellidoc_platform.domain.providers import ModelProvider
 
 logger = logging.getLogger(__name__)
 
 
-def run(settings: WorkerSettings, stop: threading.Event) -> None:
+def run(settings: WorkerSettings, stop: threading.Event, refresh: list[UUID] | None = None) -> int:
     engine = create_database_engine(settings.database_url.get_secret_value())
 
     def unit_of_work() -> PostgresUnitOfWork:
@@ -68,6 +71,7 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         model=settings.embedding_model,
         batch_size=settings.embedding_batch_size,
     )
+    extraction_models = models(settings, Purpose.EXTRACTION)
     processor = DocumentProcessor(
         unit_of_work,
         object_store(settings),
@@ -77,11 +81,13 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         clock,
         limits=limits,
         work_dir=Path(settings.work_dir) if settings.work_dir else None,
+        context_model=extraction_models.get(ModelProvider.LOCAL)
+        if settings.passage_summary
+        else None,
     )
     extraction_limits = settings.extraction_limits()
     # Providers with a configured connection; the extraction_provider setting chooses one per
     # job (ADR-0021).
-    extraction_models = models(settings, Purpose.EXTRACTION)
     extractor = FieldExtractor(
         unit_of_work,
         PostgresSystemSettings(engine),
@@ -116,11 +122,25 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
         handlers=Handlers(process=handle, fail_undelivered=fail_undelivered),
         stop=stop,
     )
-    sweep.start()
     try:
-        consumer.run()
+        if refresh:
+            ok = True
+            for document_id in refresh:
+                if stop.is_set():
+                    return 1
+                if processor.refresh_passages(document_id):
+                    logger.info("Refreshed passages of %s", document_id)
+                else:
+                    ok = False
+                    logger.warning("Skipped or failed refresh for %s", document_id)
+            return 0 if ok else 1
+        sweep.start()
+        try:
+            consumer.run()
+        finally:
+            sweep.stop()
+        return 0
     finally:
-        sweep.stop()
         parser.close()
         embedder.close()
         for model in extraction_models.values():
@@ -129,6 +149,15 @@ def run(settings: WorkerSettings, stop: threading.Event) -> None:
 
 
 def main() -> int:
+    cli = argparse.ArgumentParser()
+    cli.add_argument(
+        "--refresh-passages",
+        type=UUID,
+        nargs="+",
+        metavar="DOCUMENT_ID",
+        help="Refresh legacy passages for the listed indexed PDFs, then exit.",
+    )
+    options = cli.parse_args()
     settings = WorkerSettings()
     configure_logging(settings.log_level)
     stop = threading.Event()
@@ -140,9 +169,9 @@ def main() -> int:
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
     logger.info("Worker starting")
-    run(settings, stop)
+    result = run(settings, stop, options.refresh_passages)
     logger.info("Worker stopped")
-    return 0
+    return result
 
 
 if __name__ == "__main__":

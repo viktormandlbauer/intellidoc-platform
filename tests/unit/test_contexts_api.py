@@ -344,9 +344,8 @@ def _passage_ids(response: httpx2.Response) -> list[str]:
 
 
 def test_the_passage_of_a_search_hit_can_be_added_on_its_own(api: Api, d1: UUID) -> None:
-    api.embedder.aliases[QUESTION] = D1_PAGES[1]
     hits = api.client.post(
-        "/search", json={"query": QUESTION}, headers=api.headers("carol")
+        "/search", json={"query": "Kündigungsfrist"}, headers=api.headers("carol")
     ).json()["items"]
     hit = next(h for h in hits if h["document_id"] == str(d1))
     context_id = _context(api, "carol")

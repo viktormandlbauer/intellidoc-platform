@@ -3,7 +3,7 @@ import type { MatchKind, SearchFilters } from '../api/client'
 export const MATCH_KINDS: readonly { value: MatchKind; label: string; description: string }[] = [
   { value: 'keyword', label: 'Keywords', description: 'Words of the query, also inflected forms' },
   { value: 'exact', label: 'Exact term', description: 'The query as a phrase, e.g. a contract number' },
-  { value: 'semantic', label: 'Meaning', description: 'Passages with a similar meaning, also in the other language' },
+  { value: 'semantic', label: 'Meaning', description: 'Match extracted field values for search and passage text for answers' },
 ]
 
 /** What the filter panel edits; turned into the API's `filters` by `toApiFilters` (US-17). */

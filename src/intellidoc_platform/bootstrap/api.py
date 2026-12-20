@@ -25,6 +25,7 @@ from intellidoc_platform.adapters.outbound.postgres.unit_of_work import (
 )
 from intellidoc_platform.adapters.outbound.queue.rabbitmq import RabbitMqJobPublisher
 from intellidoc_platform.adapters.outbound.search.postgres_index import PostgresSearchIndex
+from intellidoc_platform.adapters.outbound.search.reranker import LocalReranker
 from intellidoc_platform.adapters.outbound.system.clock import SystemClock
 from intellidoc_platform.application.answers import QuestionAnswering
 from intellidoc_platform.application.auth import Login
@@ -45,6 +46,7 @@ from intellidoc_platform.bootstrap.providers import Purpose, connections, models
 from intellidoc_platform.domain.providers import (
     ANSWER_PROVIDER_SETTING,
     EXTRACTION_PROVIDER_SETTING,
+    ModelProvider,
 )
 
 # Seconds between deletions of published outbox rows older than the retention period.
@@ -97,6 +99,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         system_settings,
         answer_models,
         settings.answer_limits(),
+        reviewer=answer_models.get(ModelProvider.LOCAL) if settings.citation_review else None,
+        reranker=LocalReranker(settings.reranker_path) if settings.reranker_enabled else None,
     )
     services = ApiServices(
         authenticator=tokens,

@@ -19,7 +19,7 @@ from intellidoc_platform.domain.documents import (
 )
 from intellidoc_platform.domain.repositories import Role
 from intellidoc_platform.domain.users import Principal
-from tests.unit.conftest import D1_PAGES, Api
+from tests.unit.conftest import Api, add_d1_keywords
 
 TERM = "2024-117"
 # Who finds D1 (R1) in the base state: Global Admin without a role (AC-8.3), every role in R1,
@@ -92,11 +92,11 @@ def test_ac_7_2_placeholder_paraphrase_finds_d1_by_meaning(api: Api) -> None:
 
     AC-7.2 takes its paraphrase from the evaluation set and needs the real embedding model.
     Until then this test checks only the mechanism with a stand-in: the test embedder maps the
-    paraphrase to the vector of D1's page 2, so D1 must be found by the vector sub-query alone,
+    paraphrase to D1's extracted keywords, so D1 must be found by the vector sub-query alone,
     without any shared word. The real check belongs to the evaluation script (NFR-3).
     """
     paraphrase = "How long in advance must one cancel?"
-    api.embedder.aliases[paraphrase] = D1_PAGES[1]
+    add_d1_keywords(api, paraphrase)
 
     response = _search(api, "carol", paraphrase)
 
@@ -238,7 +238,7 @@ def test_ac_8_1_dave_does_not_find_d1_and_the_count_excludes_it(api: Api) -> Non
 
 def test_ac_8_1_dave_does_not_find_d1_by_meaning_either(api: Api) -> None:
     paraphrase = "How long in advance must one cancel?"
-    api.embedder.aliases[paraphrase] = D1_PAGES[1]
+    add_d1_keywords(api, paraphrase)
 
     response = _search(api, "dave", paraphrase)
 
@@ -349,7 +349,7 @@ def test_without_the_embedding_service_search_is_lexical_and_marked(api: Api) ->
 
 def test_paraphrase_is_not_found_without_the_embedding_service(api: Api) -> None:
     paraphrase = "How long in advance must one cancel?"
-    api.embedder.aliases[paraphrase] = D1_PAGES[1]
+    add_d1_keywords(api, paraphrase)
     api.embedder.available = False
 
     response = _search(api, "carol", paraphrase)

@@ -259,3 +259,15 @@ def test_a_passage_goes_away_with_its_chunk(unit_of_work: UnitOfWorkFactory, own
     with unit_of_work() as uow:
         assert uow.contexts.list_passages(context.id) == []
         assert uow.contexts.count_passages([context.id]) == {context.id: 0}
+
+
+def test_saved_passages_block_legacy_refresh(unit_of_work: UnitOfWorkFactory, owner: User) -> None:
+    document = _document(unit_of_work, _repository(unit_of_work, "Legal"), owner)
+    first, _ = _chunks(unit_of_work, document, 2)
+    context = _context(unit_of_work, owner)
+    with unit_of_work() as uow:
+        assert uow.chunks.can_refresh_passages(document.id)
+        uow.contexts.add_passage(context.id, first.id, T0)
+        uow.commit()
+    with unit_of_work() as uow:
+        assert not uow.chunks.can_refresh_passages(document.id)

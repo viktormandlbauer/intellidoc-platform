@@ -274,17 +274,22 @@ class TextSearchConfig(StrEnum):
     """The language is unknown."""
 
 
+type PageBox = tuple[float, float, float, float]
+"""Left, top, right, bottom as fractions of the page, measured from the top left."""
+
+
 @dataclass(frozen=True)
 class ParsedChunk:
     """A passage of a document as the parser returns it (ADR-0008).
 
-    ``text`` is the passage preceded by its headings, so words of a heading are found too;
-    ``page`` is the first page the passage is on (1-based).
+    Text belongs to a single PDF page. Ancestor headings are separate retrieval context.
     """
 
     text: str
     page: int
     headings: tuple[str, ...] = ()
+    boxes: tuple[PageBox, ...] = ()
+    content_type: str = "text"
 
 
 type Embedding = tuple[float, ...]
@@ -323,6 +328,10 @@ class Chunk:
     embedding: Embedding | None = None
     embedding_model: str | None = None
     kind: ChunkKind = ChunkKind.TEXT
+    boxes: tuple[PageBox, ...] = ()
+    content_type: str = "text"
+    context_text: str = ""
+    embedding_version: int = 1
 
     def __post_init__(self) -> None:
         if (self.embedding is None) != (self.embedding_model is None):

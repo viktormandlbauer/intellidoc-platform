@@ -4,8 +4,8 @@ import { IconArrowLeft, IconDownload } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
-import { Link, useParams, useSearchParams } from 'react-router'
-import { errorMessage, fetchDocumentContent } from '../api/client'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router'
+import { errorMessage, fetchDocumentContent, type AnswerSource } from '../api/client'
 import { useDocument, useDocumentFields } from '../api/queries'
 import { DocumentFieldsPanel } from '../components/DocumentFieldsPanel'
 import { StatusBadge } from '../components/StatusBadge'
@@ -32,7 +32,10 @@ export function DocumentViewerPage() {
   const { documentId = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedPage = Number(searchParams.get('page') ?? '1')
-  const activeField = searchParams.get('field')
+  const state = useLocation().state as { citation?: AnswerSource } | null
+  const source = state?.citation
+  const citation = source?.document_id === documentId && source.page === requestedPage ? source : undefined
+  const activeField = citation?.quote ? '@citation' : searchParams.get('field')
   const [pageCount, setPageCount] = useState<number | null>(null)
   const [pageText, setPageText] = useState<{ page: number; items: readonly object[] } | null>(null)
   const { ref, width } = useElementSize()
@@ -56,15 +59,17 @@ export function DocumentViewerPage() {
     setSearchParams(field ? { page: String(newPage), field } : { page: String(newPage) }, { replace: true })
   }
 
-  // The extracted values written on this page, the selected field first (ADR-0019, rule 5).
-  const highlights = useMemo<Highlight[]>(
-    () =>
-      (fields.data?.values ?? [])
-        .filter((v) => v.page === page && v.source_text)
-        .map((v) => ({ key: v.key, label: v.label, text: v.source_text! }))
-        .sort((a, b) => Number(b.key === activeField) - Number(a.key === activeField)),
-    [fields.data, page, activeField],
-  )
+  // Prefer an exact quotation in the text layer. Scans fall back to passage bounds.
+  const highlights = useMemo<Highlight[]>(() => {
+    const values = (fields.data?.values ?? [])
+      .filter((v) => v.page === page && v.source_text)
+      .map((v) => ({ key: v.key, label: v.label, text: v.source_text! }))
+      .sort((a, b) => Number(b.key === activeField) - Number(a.key === activeField))
+    if (citation?.quote && page === requestedPage) {
+      values.unshift({ key: '@citation', label: 'Cited evidence', text: citation.quote })
+    }
+    return values
+  }, [fields.data, page, requestedPage, activeField, citation])
   const marks = useMemo(
     () => (pageText?.page === page ? findMarks(pageText.items, highlights) : new Map<number, Mark[]>()),
     [pageText, page, highlights],
@@ -76,13 +81,13 @@ export function DocumentViewerPage() {
   // Scroll the selected value into view once per page and field, not on every re-render.
   const scrolledTo = useRef<string | null>(null)
   const scrollToActive = useCallback(() => {
-    const mark = pageRef.current?.querySelector('mark[data-active]')
-    const target = `${page}:${activeField}`
+    const mark = pageRef.current?.querySelector('[data-active]')
+    const target = `${documentId}:${page}:${activeField}:${citation?.passage_id}`
     if (mark && scrolledTo.current !== target) {
       scrolledTo.current = target
       mark.scrollIntoView({ block: 'center' })
     }
-  }, [page, activeField])
+  }, [page, activeField, citation, documentId])
   const activeValue = fields.data?.values.find((v) => v.key === activeField && v.page === page)
   const activeMarked = activeField !== null && [...marks.values()].some((m) => m.some((x) => x.key === activeField))
 
@@ -165,7 +170,23 @@ export function DocumentViewerPage() {
               onGetTextSuccess={({ items }) => setPageText({ page, items })}
               customTextRenderer={renderText}
               onRenderTextLayerSuccess={scrollToActive}
-            />
+              onRenderSuccess={scrollToActive}
+            >
+              {!activeMarked && page === requestedPage && citation?.boxes?.map(([l, t, r, b], i) => (
+                <div
+                  key={i}
+                  aria-hidden
+                  data-active=""
+                  className={styles.evidence}
+                  style={{
+                    left: `${100 * l}%`,
+                    top: `${100 * t}%`,
+                    width: `${100 * (r - l)}%`,
+                    height: `${100 * (b - t)}%`,
+                  }}
+                />
+              ))}
+            </Page>
           </Document>
         )}
       </Paper>

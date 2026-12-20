@@ -517,6 +517,10 @@ class PostgresContextRepository:
                         page=row.page,
                         text=row.text,
                         headings=tuple(row.headings),
+                        boxes=tuple(tuple(b) for b in row.boxes),
+                        content_type=row.content_type,
+                        context_text=row.context_text,
+                        embedding_version=row.embedding_version,
                         text_search_config=TextSearchConfig(row.text_search_config),
                         kind=ChunkKind(row.kind),
                     ),
@@ -656,6 +660,24 @@ class PostgresChunkRepository:
             )
             self._insert(new_chunks)
 
+    def can_refresh_passages(self, document_id: UUID, *, target_version: int = 2) -> bool:
+        # Lock first so that a concurrent context reference cannot slip in between
+        # the reference check and replacement (foreign key key-share lock).
+        rows = self._connection.execute(
+            select(chunks.c.id, chunks.c.embedding_version)
+            .where(chunks.c.document_id == document_id, chunks.c.kind == "text")
+            .with_for_update()
+        ).all()
+        if not rows or any(row.embedding_version >= target_version for row in rows):
+            return False
+        saved = (
+            select(context_passages.c.chunk_id)
+            .join(chunks, chunks.c.id == context_passages.c.chunk_id)
+            .where(chunks.c.document_id == document_id)
+            .limit(1)
+        )
+        return self._connection.execute(saved).first() is None
+
     def replace_fields(self, document_id: UUID, chunk: Chunk | None) -> None:
         if chunk is not None and (
             chunk.document_id != document_id or chunk.kind is not ChunkKind.FIELDS
@@ -693,6 +715,12 @@ class PostgresChunkRepository:
             page=bindparam("p_page"),
             text=bindparam("p_text"),
             headings=bindparam("p_headings"),
+            boxes=bindparam("p_boxes", type_=chunks.c.boxes.type),
+            content_type=bindparam("p_content_type", type_=chunks.c.content_type.type),
+            context_text=bindparam("p_context_text", type_=chunks.c.context_text.type),
+            embedding_version=bindparam(
+                "p_embedding_version", type_=chunks.c.embedding_version.type
+            ),
             text_search_config=bindparam("p_config"),
             tsv=func.to_tsvector(config, bindparam("p_text")),
             tsv_simple=func.to_tsvector(cast("simple", REGCONFIG), bindparam("p_text")),
@@ -710,6 +738,10 @@ class PostgresChunkRepository:
                     "p_page": chunk.page,
                     "p_text": chunk.text,
                     "p_headings": list(chunk.headings),
+                    "p_boxes": chunk.boxes,
+                    "p_content_type": chunk.content_type,
+                    "p_context_text": chunk.context_text,
+                    "p_embedding_version": chunk.embedding_version,
                     "p_config": chunk.text_search_config.value,
                     "p_embedding": list(chunk.embedding) if chunk.embedding else None,
                     "p_embedding_model": chunk.embedding_model,
@@ -741,6 +773,10 @@ _CHUNK_COLUMNS = (
     chunks.c.page,
     chunks.c.text,
     chunks.c.headings,
+    chunks.c.boxes,
+    chunks.c.content_type,
+    chunks.c.context_text,
+    chunks.c.embedding_version,
     chunks.c.text_search_config,
     chunks.c.embedding,
     chunks.c.embedding_model,
@@ -756,6 +792,10 @@ def _to_chunk(row: Row[*tuple[object, ...]]) -> Chunk:
         page=row.page,
         text=row.text,
         headings=tuple(row.headings),
+        boxes=tuple(tuple(b) for b in row.boxes),
+        content_type=row.content_type,
+        context_text=row.context_text,
+        embedding_version=row.embedding_version,
         text_search_config=TextSearchConfig(row.text_search_config),
         # pgvector sends single-precision values as decimal text; rounding them back to single
         # precision gives exactly the stored values.

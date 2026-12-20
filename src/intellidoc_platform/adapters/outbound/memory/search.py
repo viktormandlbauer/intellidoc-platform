@@ -18,7 +18,7 @@ contract (scope, status filter, fusion, one hit per document) but not on linguis
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -160,7 +160,7 @@ class InMemorySearchIndex:
         limit: int,
     ) -> list[Passage]:
         ordered = sorted(
-            (f for f in self._fuse(scope, query, filters) if f.chunk.kind is ChunkKind.TEXT),
+            self._fuse(scope, query, filters, passages=True),
             key=lambda f: (-f.score, str(f.chunk.id)),
         )
         return [
@@ -175,8 +175,44 @@ class InMemorySearchIndex:
                 score=f.score,
                 exact_match=f.exact_match,
                 similarity=f.similarity,
+                boxes=f.chunk.boxes,
+                headings=f.chunk.headings,
+                seq=f.chunk.seq,
+                embedding_version=f.chunk.embedding_version,
             )
             for f in ordered[:limit]
+        ]
+
+    def neighbors(
+        self, scope: RepositoryScope, seeds: Sequence[Passage], filters: SearchFilter
+    ) -> list[Passage]:
+        ids = {p.chunk_id for p in seeds}
+        rows = [r for r in self._candidates(scope, filters) if r[0].kind is ChunkKind.TEXT]
+        wanted = {
+            (c.document_id, c.seq + step, c.headings)
+            for c, _, _ in rows
+            if c.id in ids and c.headings
+            for step in (-1, 1)
+        }
+        return [
+            Passage(
+                chunk_id=c.id,
+                document_id=d.id,
+                document_name=d.name,
+                repository_id=r.id,
+                repository_name=r.name.value,
+                page=c.page,
+                text=c.text,
+                score=0.0,
+                exact_match=False,
+                similarity=None,
+                seq=c.seq,
+                headings=c.headings,
+                boxes=c.boxes,
+                embedding_version=c.embedding_version,
+            )
+            for c, d, r in rows
+            if (c.document_id, c.seq, c.headings) in wanted and c.id not in ids
         ]
 
     def embedded_passages(self, scope: RepositoryScope, *, limit: int) -> EmbeddedPassages:
@@ -213,7 +249,12 @@ class InMemorySearchIndex:
         return EmbeddedPassages(passages=passages, total=len(embedded))
 
     def _fuse(
-        self, scope: RepositoryScope, query: SearchQuery, filters: SearchFilter
+        self,
+        scope: RepositoryScope,
+        query: SearchQuery,
+        filters: SearchFilter,
+        *,
+        passages: bool = False,
     ) -> list[_Fused]:
         self.calls += 1
         self.last_filters = filters
@@ -227,6 +268,8 @@ class InMemorySearchIndex:
             candidates, filter_ranked = _apply_filter(
                 candidates, query.search_filter, query.positive_terms
             )
+        if passages:
+            candidates = [item for item in candidates if item[0].kind is ChunkKind.TEXT]
         words = _words(query.text or "")
         scores: dict[UUID, float] = defaultdict(float)
         exact: set[UUID] = set()
@@ -271,10 +314,14 @@ class InMemorySearchIndex:
             for rank, (chunk, _) in enumerate(newest, start=1):
                 scores[chunk.id] += 1.0 / (ranking.rrf_k + rank)
 
+        document_scores: dict[UUID, float] = {}
+        vector_kind = ChunkKind.TEXT if passages else ChunkKind.FIELDS
         similarities: dict[UUID, float] = {}
         minimum = filters.min_similarity_above(ranking.min_similarity)
         if query.vector is not None:
             for chunk, _, _ in candidates:
+                if chunk.kind is not vector_kind:
+                    continue
                 similarity = self._similarity(chunk, query.vector)
                 if similarity is not None:
                     similarities[chunk.id] = similarity
@@ -283,14 +330,22 @@ class InMemorySearchIndex:
                 (c for c, _, _ in candidates if c.id in similarities),
                 key=lambda c: (-similarities[c.id], str(c.id)),
             )[: ranking.candidates]
-            add((c for c in nearest if similarities[c.id] >= minimum), ranking.vector_weight)
+            matches = [c for c in nearest if similarities[c.id] >= minimum]
+            if passages:
+                add(matches, ranking.vector_weight)
+            else:
+                for rank, chunk in enumerate(matches, start=1):
+                    scores.setdefault(chunk.id, 0.0)
+                    document_scores[chunk.document_id] = ranking.vector_weight / (
+                        ranking.rrf_k + rank
+                    )
 
         return [
             _Fused(
                 chunk=chunk,
                 document=document,
                 repository=repository,
-                score=scores[chunk.id],
+                score=scores[chunk.id] + document_scores.get(document.id, 0.0),
                 exact_match=chunk.id in exact,
                 similarity=similarities.get(chunk.id),
             )
@@ -330,6 +385,8 @@ class InMemorySearchIndex:
     def _similarity(self, chunk: Chunk, vector: Embedding) -> float | None:
         if chunk.embedding is None or chunk.embedding_model != self._embedding_model:
             return None
+        if chunk.embedding == vector:
+            return 1.0  # Avoid rounding below a strict similarity threshold of 1.
         return sum(a * b for a, b in zip(chunk.embedding, vector, strict=True))
 
 

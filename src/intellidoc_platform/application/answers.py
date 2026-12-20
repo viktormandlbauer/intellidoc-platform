@@ -9,6 +9,7 @@ even then (REQ-ANS-6).
 """
 
 import logging
+import math
 import threading
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -17,6 +18,10 @@ from uuid import UUID
 from intellidoc_platform.application.ports import (
     AnswerModel,
     AnswerModelFailed,
+    ExtractionModel,
+    ExtractionModelFailed,
+    Reranker,
+    RerankingFailed,
     SystemSettings,
 )
 from intellidoc_platform.application.providers import select_provider
@@ -33,11 +38,13 @@ from intellidoc_platform.domain.answers import (
     conversation,
     is_relevant,
     question_text,
+    review_request,
+    reviewed_sources,
     standalone_question,
 )
 from intellidoc_platform.domain.errors import ServiceUnavailable
 from intellidoc_platform.domain.providers import ANSWER_PROVIDER_SETTING, ModelProvider
-from intellidoc_platform.domain.search import NO_FILTER, SearchFilter
+from intellidoc_platform.domain.search import NO_FILTER, Passage, SearchFilter
 from intellidoc_platform.domain.users import Principal
 
 logger = logging.getLogger(__name__)
@@ -91,7 +98,7 @@ class AnswerLimits:
     """
 
     min_similarity: float = DEFAULT_ANSWER_MIN_SIMILARITY
-    candidates: int = 20
+    candidates: int = 40
     prompt: PromptLimits = field(default_factory=PromptLimits)
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     timeout_seconds: float = DEFAULT_ANSWER_TIMEOUT_SECONDS
@@ -172,10 +179,15 @@ class QuestionAnswering:
         settings: SystemSettings,
         models: Mapping[ModelProvider, AnswerModel],
         limits: AnswerLimits | None = None,
+        *,
+        reranker: Reranker | None = None,
+        reviewer: ExtractionModel | None = None,
     ) -> None:
         """``models`` holds the providers whose connection is configured; a provider that is
         missing cannot answer, and a request while the setting names it gets 503."""
         self._search = search
+        self._reranker = reranker
+        self._reviewer = reviewer
         self._settings = settings
         self._models = dict(models)
         self._limits = limits or AnswerLimits()
@@ -204,7 +216,7 @@ class QuestionAnswering:
         if isinstance(prepared, AnswerResult):
             return prepared
         reply = self._generate(prepared.model, prepared.prompt, self._limits.max_output_tokens)
-        return _finish(reply, prepared)
+        return self._finish(reply, prepared)
 
     def stream(
         self,
@@ -252,7 +264,7 @@ class QuestionAnswering:
                 raise AnswerModelUnavailable() from None
         finally:
             self._slots.release()
-        yield AnswerFinished(_finish("".join(parts), prepared))
+        yield AnswerFinished(self._finish("".join(parts), prepared))
 
     def _prepare(
         self,
@@ -284,12 +296,41 @@ class QuestionAnswering:
                 semantic=retrieved.semantic,
                 search_question=search_question,
             )
+        relevant = self._rank(query, relevant)
+        # Fill spare prompt slots with context, never displacing a direct match.
+        if len(relevant) < self._limits.prompt.max_passages and not filters.chosen:
+            seeds = [p for p in relevant[:2] if p.headings and p.embedding_version >= 2]
+            seen = {p.chunk_id for p in relevant}
+            neighbors = self._search.neighbors(principal, seeds, filters)
+            for seed in seeds:
+                for p in neighbors:
+                    if (
+                        p.document_id == seed.document_id
+                        and abs(seed.seq - p.seq) == 1
+                        and p.chunk_id not in seen
+                    ):
+                        relevant.append(p)
+                        seen.add(p.chunk_id)
         return _Prepared(
             model=self._select_model(),
             prompt=build_prompt(query, relevant, self._limits.prompt),
             semantic=retrieved.semantic,
             search_question=search_question,
         )
+
+    def _rank(self, query: str, passages: list[Passage]) -> list[Passage]:
+        if not self._reranker or len(passages) < 2:
+            return passages
+        try:
+            texts = ["\n".join((*p.headings, p.text)) for p in passages]
+            scores = self._reranker.scores(query, texts)
+            if len(scores) != len(texts) or not all(math.isfinite(x) for x in scores):
+                raise RerankingFailed
+        except RerankingFailed:
+            logger.warning("Reranking unavailable, keeping hybrid order")
+            return passages
+        pairs = zip(passages, scores, strict=True)
+        return [p for p, _ in sorted(pairs, key=lambda pair: -pair[1])]
 
     def _rewrite(self, question: str, turns: Sequence[Turn]) -> str:
         """The follow-up question as a standalone question, by the selected provider, which
@@ -328,16 +369,31 @@ class QuestionAnswering:
         finally:
             self._slots.release()
 
-
-def _finish(reply: str, prepared: _Prepared) -> AnswerResult:
-    """The model's reply with sources attached; an empty answer is a model failure."""
-    answer, sources = attach_sources(reply, prepared.prompt.passages)
-    if not answer:
-        logger.warning("The answer model sent an empty answer")
-        raise AnswerModelUnavailable()
-    return AnswerResult(
-        answer=answer,
-        sources=sources,
-        semantic=prepared.semantic,
-        search_question=prepared.search_question,
-    )
+    def _finish(self, reply: str, prepared: _Prepared) -> AnswerResult:
+        passages = prepared.prompt.passages
+        answer, sources = attach_sources(reply, passages)
+        if not answer:
+            raise AnswerModelUnavailable()
+        # Review is best effort. Never make an additional external provider call.
+        if (
+            self._reviewer
+            and prepared.model is self._models.get(ModelProvider.LOCAL)
+            and any(s.cited for s in sources)
+            and self._slots.acquire(blocking=False)
+        ):
+            try:
+                prompt, schema = review_request(answer, sources, passages)
+                raw = self._reviewer.extract(
+                    prompt, schema, max_tokens=512, timeout=min(20.0, self._limits.timeout_seconds)
+                )
+                sources = reviewed_sources(raw, sources, passages)
+            except (ExtractionModelFailed, ValueError):
+                logger.warning("Citation review unavailable")
+            finally:
+                self._slots.release()
+        return AnswerResult(
+            answer=answer,
+            sources=sources,
+            semantic=prepared.semantic,
+            search_question=prepared.search_question,
+        )

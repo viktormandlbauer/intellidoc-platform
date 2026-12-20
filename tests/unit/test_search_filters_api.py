@@ -18,7 +18,7 @@ from intellidoc_platform.domain.documents import (
     ProcessingStatus,
     TextSearchConfig,
 )
-from tests.unit.conftest import D1_PAGES, Api
+from tests.unit.conftest import D1_PAGES, Api, add_d1_keywords
 
 TERM = "2024-117"
 
@@ -187,7 +187,7 @@ def test_without_semantic_matching_the_query_is_not_embedded(api: Api) -> None:
 
 def test_semantic_only_finds_by_vector_and_reports_a_failed_embedding(api: Api) -> None:
     paraphrase = "How long in advance must one cancel?"
-    api.embedder.aliases[paraphrase] = D1_PAGES[1]
+    add_d1_keywords(api, paraphrase)
 
     assert _names(_search(api, "carol", paraphrase, match=["semantic"])) == {"Rahmenvertrag.pdf"}
 
@@ -205,7 +205,7 @@ def test_semantic_only_finds_by_vector_and_reports_a_failed_embedding(api: Api) 
 
 def test_min_similarity_only_raises_the_threshold(api: Api) -> None:
     paraphrase = "How long in advance must one cancel?"
-    api.embedder.aliases[paraphrase] = D1_PAGES[1]
+    add_d1_keywords(api, paraphrase)
 
     # Similarity 1 passes any threshold; a lower one than configured changes nothing.
     assert _names(_search(api, "carol", paraphrase, min_similarity=0.0)) == {"Rahmenvertrag.pdf"}

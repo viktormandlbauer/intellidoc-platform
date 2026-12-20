@@ -47,11 +47,11 @@ def test_body_text_gets_its_headings_and_page() -> None:
     document.add_heading("Wartung", prov=_on(1))
     document.add_text(DocItemLabel.TEXT, "Die Pumpe wird monatlich geprüft.", prov=_on(2))
 
-    assert _chunks(document) == [
-        ParsedChunk(
-            text="Wartung\nDie Pumpe wird monatlich geprüft.", page=2, headings=("Wartung",)
-        )
-    ]
+    title, body = _chunks(document)
+    assert (title.page, title.text) == (1, "Wartung")
+    assert (body.page, body.text) == (2, "Die Pumpe wird monatlich geprüft.")
+    assert body.headings == ("Wartung",)
+    assert body.boxes == ((0.0, 0.0, 10 / 595, 10 / 842),)
 
 
 def test_long_text_is_split_so_each_chunk_fits_the_token_limit_with_its_headings() -> None:
@@ -64,19 +64,36 @@ def test_long_text_is_split_so_each_chunk_fits_the_token_limit_with_its_headings
 
     assert len(chunks) > 1
     assert all(len(chunk.text.split()) <= 8 for chunk in chunks)
-    assert all(chunk.text.startswith("Anhang\n") for chunk in chunks)
-    assert " ".join(c.text.removeprefix("Anhang\n") for c in chunks).split() == words.split()
+    assert all(chunk.headings == ("Anhang",) for chunk in chunks)
+    assert " ".join(c.text for c in chunks).split() == ["Anhang", *words.split()]
 
 
-def test_short_passages_under_one_heading_are_merged() -> None:
+def test_short_passages_merge_only_on_the_same_page() -> None:
     document = _document()
     document.add_heading("Anhang", prov=_on(1))
     document.add_text(DocItemLabel.TEXT, "Eins zwei.", prov=_on(1))
     document.add_text(DocItemLabel.TEXT, "Drei.", prov=_on(2))
+    document.add_text(DocItemLabel.TEXT, "Vier.", prov=_on(2))
 
-    assert _chunks(document) == [
-        ParsedChunk(text="Anhang\nEins zwei.\nDrei.", page=1, headings=("Anhang",))
+    assert [(c.page, c.text) for c in _chunks(document)] == [
+        (1, "Anhang\nEins zwei."),
+        (2, "Drei.\nVier."),
     ]
+
+
+def test_a_multi_page_item_uses_its_character_spans() -> None:
+    document = _document()
+    a, b = _on(1), _on(2)
+    a.charspan, b.charspan = (0, 4), (5, 9)
+    item = document.add_text(DocItemLabel.TEXT, "Eins Zwei", prov=a)
+    item.prov.append(b)
+    assert [(c.page, c.text) for c in _chunks(document)] == [(1, "Eins"), (2, "Zwei")]
+
+
+def test_unknown_page_is_never_attributed_to_page_one() -> None:
+    document = _document()
+    document.add_text(DocItemLabel.TEXT, "Unknown")
+    assert _chunks(document) == []
 
 
 def test_a_heading_without_body_text_becomes_a_chunk_of_its_own() -> None:
@@ -87,8 +104,9 @@ def test_a_heading_without_body_text_becomes_a_chunk_of_its_own() -> None:
     document.add_text(DocItemLabel.TEXT, "Ersatzteilliste.", prov=_on(2))
 
     assert [(c.text, c.page) for c in _chunks(document)] == [
-        ("Lieferschein\nKundennummer 4711", 1),
-        ("Lieferschein\nAnhang\nErsatzteilliste.", 2),
+        ("Lieferschein", 1),
+        ("Kundennummer 4711", 1),
+        ("Anhang\nErsatzteilliste.", 2),
     ]
 
 

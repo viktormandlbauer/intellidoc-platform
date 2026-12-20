@@ -21,6 +21,8 @@ from intellidoc_platform.domain.answers import (
     estimate_tokens,
     is_relevant,
     question_text,
+    review_request,
+    reviewed_sources,
     standalone_question,
 )
 from intellidoc_platform.domain.errors import InvalidValue
@@ -255,3 +257,22 @@ def test_the_standalone_question_is_the_first_line_of_the_reply(reply: str, expe
 
     assert question == expected
     assert len(question) <= QUESTION_MAX_LENGTH
+
+
+def test_citation_review_is_bound_to_the_actual_prompt_passage() -> None:
+    passages = (_passage("Three months."), _passage("Six months."), _passage("Secret"))
+    answer, sources = attach_sources("Three months [1]. One month [2].", passages)
+    prompt, _ = review_request(answer, sources, passages)
+    assert "Secret" not in prompt.user
+    checked = reviewed_sources(
+        '{"1":{"supported":true,"quote":"Three   months."},"2":{"supported":false,"quote":""}}',
+        sources,
+        passages,
+    )
+    assert checked[0].quote == "Three months."
+    assert checked[0].passage_id == passages[0].chunk_id
+    assert checked[1].supported is False
+    assert checked[2].supported is None
+    wrong = reviewed_sources('{"1":{"supported":true,"quote":"Six months."}}', sources, passages)
+    assert wrong[0].supported is None
+    assert wrong[0].quote is None

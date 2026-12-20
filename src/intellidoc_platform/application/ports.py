@@ -254,6 +254,10 @@ class ChunkRepository(Protocol):
         """
         ...
 
+    def can_refresh_passages(self, document_id: UUID, *, target_version: int = 2) -> bool:
+        """Lock text chunks. Only refresh legacy documents without saved passage references."""
+        ...
+
     def replace_fields(self, document_id: UUID, chunk: Chunk | None) -> None:
         """Replace the document's ``fields`` chunk by ``chunk``, or delete it."""
         ...
@@ -638,6 +642,16 @@ class Embedder(Protocol):
         ...
 
 
+class Reranker(Protocol):
+    def scores(self, question: str, texts: Sequence[str]) -> list[float]:
+        """One relevance score per input, in input order. Raises RerankingFailed."""
+        ...
+
+
+class RerankingFailed(Exception):
+    """The local cross-encoder could not score the candidates."""
+
+
 class SearchIndex(Protocol):
     """Hybrid search over the chunks of indexed documents (ADR-0009).
 
@@ -658,8 +672,8 @@ class SearchIndex(Protocol):
         offset: int,
         limit: int,
     ) -> HitPage:
-        """One hit per document, ranked by its best chunk or ordered by ``options.order``, the
-        total number of hits and the facets of the whole result list, with each hit's template
+        """One hit per document, ranked by its best chunk plus the semantic score of the
+        extracted values or ordered by ``options.order``. Includes total and facets, template
         and extracted values. A query without text and positive term browses: every document
         the filters let through, newest first (ADR-0019)."""
         ...
@@ -674,6 +688,12 @@ class SearchIndex(Protocol):
     ) -> list[Passage]:
         """The top ``limit`` fused text chunks, not collapsed per document, best first; the
         ``fields`` chunk is never a passage (ADR-0019, rule 7)."""
+        ...
+
+    def neighbors(
+        self, scope: RepositoryScope, seeds: Sequence[Passage], filters: SearchFilter
+    ) -> list[Passage]:
+        """Adjacent text in the same section, under the same permissions and filters."""
         ...
 
     def embedded_passages(self, scope: RepositoryScope, *, limit: int) -> EmbeddedPassages:

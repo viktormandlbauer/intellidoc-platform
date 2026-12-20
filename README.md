@@ -16,6 +16,60 @@ Models run locally by default. An optional external answer provider requires a G
 | Repo Admin | Manage repository membership and deactivate any document in the repository. |
 | Global Admin | Manage users and repositories, appoint Repo Admins, and configure system settings. |
 
+## Search by meaning
+
+Document search embeds the extracted field values together in template order, including manual corrections.
+Full-text and exact searches also cover the original PDF text, template name, and field labels.
+Documents without a field vector remain searchable by those two methods.
+Answers and the passage map use separate passage vectors enriched with document and section context.
+
+Existing field vectors may include the template name and labels. Restart extraction to refresh those vectors with values alone.
+This re-runs the configured extraction model and preserves manual corrections.
+
+## Passage retrieval and citations
+
+The worker splits passages at PDF page boundaries and embeds the document name, section headings and passage text together.
+Only page text is used as evidence. The viewer highlights a matching quotation or, for scans, the passage rectangles.
+Unlocatable content, including a multi-page object without usable page spans, can be omitted from the index.
+
+Migration `0011` preserves existing rows. They keep their old vectors and page assignments until refreshed.
+After rebuilding the stack and applying migrations, run the following command with one or more document UUIDs.
+
+```sh
+docker compose run --rm worker python -m intellidoc_platform.bootstrap.worker --refresh-passages DOCUMENT_ID
+```
+
+The worker parses the original PDF and swaps the text passages in one transaction after successful embedding.
+This changes passage IDs. The command skips inactive documents, current indexes, and documents with individually saved passages.
+With passage summaries enabled, the command also upgrades page-aware passages that lack summaries. If summary generation fails, the refresh keeps the previous passages and can be retried. The command returns a nonzero exit code for skips or failures. Extracted fields and document status are preserved.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `INTELLIDOC_ANSWER_CANDIDATES` | 40 | Maximum hybrid candidates before relevance filtering |
+| `INTELLIDOC_ANSWER_MAX_PASSAGES` | 5 | Maximum passages in the prompt, including neighboring context |
+| `INTELLIDOC_RERANKER_ENABLED` | false | Set to `true` and rebuild the app image to bundle [BGE reranker v2 M3](https://huggingface.co/BAAI/bge-reranker-v2-m3). The API loads the model on first use and falls back to hybrid order when busy or unavailable. |
+| `INTELLIDOC_PASSAGE_SUMMARY` | false | Add one local model summary per PDF to the embedding context during processing. |
+| `INTELLIDOC_CITATION_REVIEW` | true | For local answers, request a second local assessment with a 20-second timeout. The UI flags negative or unconfirmed citations. |
+
+The API checks each proposed quote against the cited passage after normalizing whitespace.
+The support judgment comes from a model and can be wrong. Review the highlighted evidence for important claims.
+Single-passage selections never expand beyond the selected passages.
+
+### Evaluate retrieval
+
+Use a JSON Lines file with one question and expected document UUID and page pairs per line.
+An empty list denotes a question the accessible corpus cannot answer.
+
+```jsonl
+{"question":"When does the contract expire?","expected":[["replace-with-document-uuid",2]]}
+{"question":"Wie hoch ist der nicht angegebene Rabatt?","expected":[]}
+```
+
+Set `INTELLIDOC_EVAL_TOKEN` to a test user's bearer token and run `uv run python scripts/evaluate_rag.py cases.jsonl`.
+Compare the same labelled cases and user permissions across runs.
+The script measures the pages actually supplied to the model, cited pages, abstention and latency.
+It cannot measure recall beyond the prompt or determine whether the answer is correct.
+
 ## Documentation
 
 | File | Content |

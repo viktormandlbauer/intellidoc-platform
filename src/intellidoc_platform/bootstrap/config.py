@@ -148,6 +148,10 @@ class ApiSettings(_QueueSettings, _EmbeddingSettings, ModelProviderSettings):
     search_min_similarity: float = Field(default=Ranking().min_similarity, ge=-1, le=1)
 
     # Answers (ADR-0010).
+    citation_review: bool = True
+    reranker_enabled: bool = False
+    reranker_path: str = "/opt/docling-models/bge-reranker-v2-m3"
+    answer_candidates: int = Field(default=40, ge=1, le=100)
     answer_min_similarity: float = Field(default=DEFAULT_ANSWER_MIN_SIMILARITY, ge=-1, le=1)
     answer_max_passages: int = Field(default=PromptLimits().max_passages, ge=1, le=20)
     answer_token_budget: int = Field(default=PromptLimits().token_budget, ge=100, le=32000)
@@ -174,6 +178,7 @@ class ApiSettings(_QueueSettings, _EmbeddingSettings, ModelProviderSettings):
 
     def answer_limits(self) -> AnswerLimits:
         return AnswerLimits(
+            candidates=self.answer_candidates,
             min_similarity=self.answer_min_similarity,
             prompt=PromptLimits(
                 max_passages=self.answer_max_passages, token_budget=self.answer_token_budget
@@ -193,6 +198,7 @@ class WorkerSettings(_QueueSettings, _EmbeddingSettings, ModelProviderSettings):
     parser_max_documents: int = Field(default=50, ge=1)
     work_dir: str | None = None
     embedding_batch_size: int = Field(default=16, ge=1, le=32)
+    passage_summary: bool = False
     chunk_max_tokens: int = Field(default=512, ge=64, le=8192)
     chunk_tokenizer_path: str = "/opt/docling-models/bge-m3-tokenizer"
 

@@ -65,7 +65,7 @@ function answer(text: string, searchQuestion: string | null) {
     answered: true,
     answer: text,
     message: null,
-    sources: [{ ...SOURCE, cited: true }],
+    sources: [{ ...SOURCE, cited: true, quote: 'Die Kündigungsfrist beträgt drei Monate.', supported: true }],
     semantic: true,
     search_question: searchQuestion,
   }
@@ -191,6 +191,7 @@ test('answers stream in and a follow-up sends the conversation', async () => {
   await user.type(box, 'Wie lang ist die Kündigungsfrist?')
   await user.click(screen.getByRole('button', { name: 'Ask' }))
   expect(await screen.findByText(paragraph('Drei Monate [1].'))).toBeInTheDocument()
+  expect(screen.getByText('[1] “Die Kündigungsfrist beträgt drei Monate.”')).toBeInTheDocument()
   // The citation links to the page of its source.
   expect(screen.getByRole('link', { name: 'Source 1: Rahmenvertrag.pdf, page 2' })).toHaveAttribute(
     'href',

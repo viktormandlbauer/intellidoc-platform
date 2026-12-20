@@ -64,6 +64,9 @@ export function AnswerCard({ question, answer, streaming }: AnswerCardProps) {
             {answer.message ?? 'The documents do not contain an answer to this question.'}
           </Alert>
         )}
+        {answer?.answered && !sources.some((s) => s.cited) && (
+          <Text size="xs" c="dimmed">This answer has no valid citations.</Text>
+        )}
         {sources.length > 0 && <SourceList sources={sources} final={answer !== undefined} />}
       </Stack>
     </Card>
@@ -120,6 +123,7 @@ function AnswerText({ text, sources }: { text: string; sources: AnswerSource[] }
                 <Anchor
                   component={Link}
                   to={documentViewerPath(source.document_id, source.page)}
+                  state={{ citation: source }}
                   fw={600}
                   aria-label={`Source ${number}: ${source.document_name}, page ${source.page}`}
                 >
@@ -145,24 +149,43 @@ function SourceList({ sources, final }: { sources: AnswerSource[]; final: boolea
       <Text size="sm" fw={600}>
         Sources
       </Text>
-      {groupSources(sources).map((group) => (
-        <Group key={group.numbers[0]} gap="xs" wrap="nowrap">
-          <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
-            {group.numbers.map((number) => (
-              <Badge key={number} variant={group.cited || !final ? 'filled' : 'outline'} size="sm" circle>
-                {number}
-              </Badge>
+      {groupSources(sources).map((group) => {
+        const onPage = sources.filter((s) => group.numbers.includes(s.number))
+        const cited = onPage.filter((s) => s.cited)
+        return (
+          <Stack key={group.numbers[0]} gap={2}>
+            <Group gap="xs" wrap="nowrap">
+              <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+                {group.numbers.map((number) => (
+                  <Badge key={number} variant={group.cited || !final ? 'filled' : 'outline'} size="sm" circle>
+                    {number}
+                  </Badge>
+                ))}
+              </Group>
+              <Anchor
+                component={Link}
+                to={documentViewerPath(group.document_id, group.page)}
+                state={{ citation: cited[0] ?? onPage[0] }}
+                size="sm"
+              >
+                {group.document_name}, page {group.page}
+              </Anchor>
+              <Text size="xs" c="dimmed">
+                {group.repository_name}
+                {final && !group.cited ? ' · not cited' : ''}
+              </Text>
+            </Group>
+            {final && cited.map((source) => (
+              <Text key={source.number} size="xs" c={source.supported === false ? 'red' : 'dimmed'}>
+                [{source.number}]{' '}
+                {source.supported === false
+                  ? 'The citation check found insufficient support.'
+                  : source.quote ? `“${source.quote}”` : 'Citation unconfirmed'}
+              </Text>
             ))}
-          </Group>
-          <Anchor component={Link} to={documentViewerPath(group.document_id, group.page)} size="sm">
-            {group.document_name}, page {group.page}
-          </Anchor>
-          <Text size="xs" c="dimmed">
-            {group.repository_name}
-            {final && !group.cited ? ' · not cited' : ''}
-          </Text>
-        </Group>
-      ))}
+          </Stack>
+        )
+      })}
     </Stack>
   )
 }

@@ -766,3 +766,23 @@ def test_hits_show_template_and_values_and_values_are_searchable(api: Api) -> No
         {"key": "number", "label": "Invoice number", "type": "text", "value": "RE-4711"},
         {"key": "total", "label": "Total", "type": "number", "value": "1190.5"},
     ]
+
+
+def test_semantic_search_tracks_field_values_and_manual_corrections(api: Api) -> None:
+    _extracted_d1(api)
+    d1 = api.documents["D1"].id
+    keywords = "RE-4711\n1190.5\n2024-03-01\nMuster GmbH"
+    assert api.embedder.calls[-1] == [keywords]
+
+    def matches(value: str) -> list[str]:
+        api.embedder.aliases["supplier invoice"] = value
+        return _hit_names(_search(api, query="supplier invoice", filters={"match": ["semantic"]}))
+
+    assert matches(keywords) == ["Rahmenvertrag.pdf"]
+    path = f"{_extraction_path(d1)}/values/number"
+    _ok(api.client.put(path, json={"value": "RE-2"}, headers=api.headers("bob")))
+    corrected = keywords.replace("RE-4711", "RE-2")
+    assert matches(keywords) == []
+    assert matches(corrected) == ["Rahmenvertrag.pdf"]
+    _ok(_set_template(api, d1, None))
+    assert matches(corrected) == []

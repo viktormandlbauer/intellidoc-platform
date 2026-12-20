@@ -10,7 +10,8 @@ document, status ``indexed``, active repository and the ``SearchFilter`` before 
 * ``exact``: the query as a phrase of the ``simple`` configuration, which keeps identifiers such
   as "2024-117" intact, or, for short queries, a trigram ``word_similarity`` match; phrase matches
   first;
-* ``vec``: the nearest chunks of the configured embedding model by cosine distance (HNSW with
+* ``vec``: the nearest field vectors for documents or text vectors for passages, ranked by
+  cosine distance within the configured embedding model (HNSW with
   iterative scans, so a restrictive scope does not starve it), then those below the minimum
   similarity are dropped.
 
@@ -279,9 +280,9 @@ exact AS (
 def _vector(permitted: str, vector: str, model: str, candidates: str, minimum: str) -> str:
     return f"""
 vec AS (
-    SELECT id, ROW_NUMBER() OVER (ORDER BY distance, id) AS rn
+    SELECT id, document_id, ROW_NUMBER() OVER (ORDER BY distance, id) AS rn
     FROM (
-        SELECT c.id, c.embedding <=> {vector} AS distance
+        SELECT c.id, c.document_id, c.embedding <=> {vector} AS distance
         {permitted}
           AND c.embedding_model = {model}
         ORDER BY c.embedding <=> {vector}
@@ -451,6 +452,8 @@ class _Builder:
         rrf_k = p("rrf_k", ranking.rrf_k, Integer)
         ctes: list[str] = []
         parts: list[str] = []
+        document_bonus = ""
+        vector_join = ""
         if compiled is not None:
             ctes.append(_matched(_conditions(p, self._scope, self._filters), compiled.condition))
         if query.text is not None:
@@ -472,13 +475,25 @@ class _Builder:
                     self._filters.min_similarity_above(ranking.min_similarity),
                     Float,
                 )
+                vector_rows = permitted if self._text_only else permitted + " AND c.kind = 'fields'"
                 ctes.append(
-                    _vector(permitted, self.vector_param(), self.model_param(), candidates, minimum)
+                    _vector(
+                        vector_rows, self.vector_param(), self.model_param(), candidates, minimum
+                    )
                 )
                 weight = p("vector_weight", ranking.vector_weight, Float)
-                parts.append(
-                    f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM vec"
-                )
+                if self._text_only:
+                    parts.append(
+                        f"SELECT id, {weight} / ({rrf_k} + rn) AS score, false AS phrase FROM vec"
+                    )
+                else:
+                    # Include semantic-only documents via their fields row. Award the vector
+                    # score once to the document, preserving its strongest lexical excerpt.
+                    parts.append("SELECT id, 0.0 AS score, false AS phrase FROM vec")
+                    vector_join = (
+                        "JOIN chunks c ON c.id = ranked.id LEFT JOIN vec v USING (document_id)"
+                    )
+                    document_bonus = f" + COALESCE({weight} / ({rrf_k} + MAX(v.rn)), 0)"
         if compiled is not None and compiled.hits is not None:
             ctes.append(_filtered(compiled.hits, candidates))
             weight = p("filter_weight", ranking.filter_weight, Float)
@@ -495,11 +510,12 @@ class _Builder:
         union = "\n        UNION ALL ".join(parts)
         ctes.append(f"""
 fused AS (
-    SELECT id, SUM(score) AS score, bool_or(phrase) AS phrase
+    SELECT ranked.id, SUM(score){document_bonus} AS score, bool_or(phrase) AS phrase
     FROM (
         {union}
     ) AS ranked
-    GROUP BY id
+    {vector_join}
+    GROUP BY ranked.id
 )""")
         return "WITH " + ",".join(ctes)
 
@@ -686,7 +702,8 @@ LEFT JOIN LATERAL (
         )
         sql = f"""{with_clause}
 SELECT c.id AS chunk_id, c.document_id, d.name AS document_name, d.repository_id,
-       r.name AS repository_name, c.page, c.text, f.score, f.phrase AS exact_match,
+       r.name AS repository_name, c.page, c.text, c.boxes, c.headings, c.seq, c.embedding_version,
+       f.score, f.phrase AS exact_match,
        {similarity} AS similarity
 FROM fused f
 JOIN chunks c ON c.id = f.id
@@ -696,6 +713,31 @@ ORDER BY f.score DESC, c.id
 LIMIT {p("limit", limit, Integer)}
 """
         rows = self._execute(*p.bind(sql))
+        return self._passages(rows)
+
+    def neighbors(
+        self, scope: RepositoryScope, seeds: Sequence[Passage], filters: SearchFilter
+    ) -> list[Passage]:
+        p = _Params()
+        ids = p("seeds", [s.chunk_id for s in seeds], _UUIDS)
+        permitted = _permitted(p, scope, filters, text_only=True)
+        sql = f"""
+WITH anchors AS (
+    SELECT c.document_id, c.seq, c.headings {permitted}
+      AND c.id = ANY({ids}) AND cardinality(c.headings) > 0
+)
+SELECT c.id AS chunk_id, c.document_id, d.name AS document_name, d.repository_id,
+       r.name AS repository_name, c.page, c.text, c.boxes, c.headings, c.seq,
+       c.embedding_version, 0 AS score, false AS exact_match, NULL AS similarity
+{permitted}
+  AND NOT (c.id = ANY({ids}))
+  AND EXISTS (SELECT 1 FROM anchors a WHERE a.document_id = c.document_id
+      AND c.seq IN (a.seq - 1, a.seq + 1) AND c.headings = a.headings)
+"""
+        return self._passages(self._execute(*p.bind(sql)))
+
+    @staticmethod
+    def _passages(rows: Sequence[Any]) -> list[Passage]:
         return [
             Passage(
                 chunk_id=row.chunk_id,
@@ -707,6 +749,10 @@ LIMIT {p("limit", limit, Integer)}
                 text=row.text,
                 score=float(row.score),
                 exact_match=bool(row.exact_match),
+                boxes=tuple(tuple(b) for b in row.boxes),
+                headings=tuple(row.headings),
+                seq=row.seq,
+                embedding_version=row.embedding_version,
                 similarity=None if row.similarity is None else float(row.similarity),
             )
             for row in rows

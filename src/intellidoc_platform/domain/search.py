@@ -11,7 +11,7 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
-from intellidoc_platform.domain.documents import Embedding
+from intellidoc_platform.domain.documents import Embedding, PageBox
 from intellidoc_platform.domain.errors import InvalidValue
 from intellidoc_platform.domain.fields import FieldType, Value
 
@@ -505,6 +505,10 @@ class Passage:
     similarity: float | None
     """Cosine similarity to the query vector; ``None`` without a query vector or if the chunk
     has no embedding of the configured model."""
+    boxes: tuple[PageBox, ...] = ()
+    headings: tuple[str, ...] = ()
+    seq: int = -1
+    embedding_version: int = 1
 
 
 def excerpt(text: str, query: str, max_chars: int = EXCERPT_MAX_CHARS) -> str:

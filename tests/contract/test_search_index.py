@@ -103,6 +103,8 @@ class Corpus:
         config: TextSearchConfig = TextSearchConfig.GERMAN,
         uploader_id: UUID | None = None,
         uploaded_at: datetime = T0,
+        keywords: str | None = None,
+        keyword_model: str | None = MODEL,
     ) -> Document:
         document = Document(
             id=uuid4(),
@@ -135,6 +137,19 @@ class Corpus:
         with self.unit_of_work() as uow:
             uow.documents.add(document)
             uow.chunks.replace(document.id, chunks)
+            if keywords:
+                uow.chunks.replace_fields(
+                    document.id,
+                    replace(
+                        chunks[0],
+                        id=uuid4(),
+                        kind=ChunkKind.FIELDS,
+                        seq=FIELDS_CHUNK_SEQ,
+                        text=f"Topic: {keywords}",
+                        embedding=hash_vector(keywords) if keyword_model else None,
+                        embedding_model=keyword_model,
+                    ),
+                )
             uow.commit()
         return document
 
@@ -204,13 +219,17 @@ def test_lexical_match_is_found_without_a_query_vector(corpus: Corpus) -> None:
     assert _ids(corpus, SearchQuery(TERM)) == [d1.id]
 
 
-def test_vector_match_finds_a_chunk_that_shares_no_word_with_the_query(corpus: Corpus) -> None:
-    d1 = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts supply"))
-    corpus.document("Legal", FILLER)
+def test_document_vectors_use_extraction_while_passages_use_text(corpus: Corpus) -> None:
+    d1 = corpus.document("Legal", TERM_TEXT, keywords="spare parts supply")
+    other = corpus.document("Legal", Text(FILLER, concept="spare parts supply"))
 
     query = _query("Which agreement covers replacement components?", "spare parts supply")
 
-    assert _ids(corpus, query) == [d1.id]
+    (hit,) = corpus.index.search(corpus.all(), query, offset=0, limit=10).hits
+    assert hit.document_id == d1.id
+    assert hit.passage_id is None
+    (passage,) = corpus.index.passages(corpus.all(), query, limit=10)
+    assert passage.document_id == other.id
 
 
 def test_query_without_lexical_match_and_vector_candidates_returns_no_hits(
@@ -225,15 +244,15 @@ def test_query_without_lexical_match_and_vector_candidates_returns_no_hits(
 
 
 def test_vector_match_uses_only_chunks_of_the_configured_model(corpus: Corpus) -> None:
-    corpus.document("Legal", Text(TERM_TEXT, concept="spare parts", model="other/model"))
-    corpus.document("Legal", Text(FILLER, concept="spare parts", model=None))
+    corpus.document("Legal", TERM_TEXT, keywords="spare parts", keyword_model="other/model")
+    corpus.document("Legal", FILLER, keywords="spare parts", keyword_model=None)
 
     assert _ids(corpus, _query("replacement components", "spare parts")) == []
 
 
 def test_exact_term_match_ranks_above_vector_only_matches(corpus: Corpus) -> None:
     concept = "contract number"
-    near = [corpus.document("Legal", Text(FILLER, concept=concept)) for _ in range(5)]
+    near = [corpus.document("Legal", FILLER, keywords=concept) for _ in range(5)]
     d1 = corpus.document("Legal", TERM_TEXT)
 
     ids = _ids(corpus, _query(TERM, concept))
@@ -243,9 +262,9 @@ def test_exact_term_match_ranks_above_vector_only_matches(corpus: Corpus) -> Non
 
 
 def test_document_matching_in_several_sub_queries_ranks_first(corpus: Corpus) -> None:
-    d1 = corpus.document("Legal", Text(TERM_TEXT, concept="delivery"))
+    d1 = corpus.document("Legal", TERM_TEXT, keywords="delivery")
     lexical = corpus.document("Legal", "Die Lieferung erfolgt monatlich.")
-    semantic = corpus.document("Legal", Text(FILLER, concept="delivery"))
+    semantic = corpus.document("Legal", FILLER, keywords="delivery")
 
     ids = _ids(corpus, _query("Lieferung", "delivery"))
 
@@ -257,16 +276,19 @@ def test_document_matching_in_several_sub_queries_ranks_first(corpus: Corpus) ->
 
 
 def test_a_document_appears_once_with_the_page_of_its_best_chunk(corpus: Corpus) -> None:
-    # AC-7.6: the term on several pages; the best chunk also matches by vector.
+    # AC-7.6: the term on several pages; only page three matches the full phrase.
     d1 = corpus.document(
         "Legal",
-        Text(f"Seite eins: {TERM_TEXT}", page=1),
+        Text("Seite eins: Lieferung.", page=1),
         Text(FILLER, page=2),
-        Text(f"Seite drei: {TERM_TEXT}", concept=TERM, page=3),
-        Text(f"Seite vier: {TERM_TEXT}", page=4),
+        Text(f"Seite drei: {TERM_TEXT}", page=3),
+        Text("Seite vier: Lieferung.", page=4),
+        keywords="supply",
     )
 
-    page = corpus.index.search(corpus.all(), _query(TERM), offset=0, limit=10)
+    page = corpus.index.search(
+        corpus.all(), _query("Lieferung von Ersatzteilen", "supply"), offset=0, limit=10
+    )
 
     assert [hit.document_id for hit in page.hits] == [d1.id]
     assert page.total == 1
@@ -428,8 +450,10 @@ def test_filter_only_hit_points_to_the_page_with_the_terms(corpus: Corpus) -> No
     ],
 )
 def test_filter_restricts_every_sub_query(corpus: Corpus, label: str, query: SearchQuery) -> None:
-    final = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"))
-    corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"), "Entwurf.")
+    final = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"), keywords="spare parts")
+    corpus.document(
+        "Legal", Text(TERM_TEXT, concept="spare parts"), "Entwurf.", keywords="spare parts"
+    )
 
     page = corpus.index.search(corpus.all(), query, offset=0, limit=10)
     passages = corpus.index.passages(corpus.all(), query, limit=10)
@@ -473,8 +497,8 @@ def test_filter_terms_are_only_data(corpus: Corpus, term: str) -> None:
 def test_results_never_contain_documents_outside_the_scope(
     corpus: Corpus, label: str, query: SearchQuery
 ) -> None:
-    legal = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"))
-    corpus.document("HR", Text(TERM_TEXT, concept="spare parts"))
+    legal = corpus.document("Legal", Text(TERM_TEXT, concept="spare parts"), keywords="spare parts")
+    corpus.document("HR", Text(TERM_TEXT, concept="spare parts"), keywords="spare parts")
 
     page = corpus.index.search(corpus.scope("Legal"), query, offset=0, limit=10)
     passages = corpus.index.passages(corpus.scope("Legal"), query, limit=10)
@@ -636,11 +660,12 @@ def test_each_filter_excludes_documents_in_every_sub_query(
 ) -> None:
     alice = make_user("alice")
     add_users(corpus.unit_of_work, alice)
-    keep = corpus.document("Legal", Text(TERM_TEXT, concept="supply"), name="Rahmenvertrag.pdf")
-    other = corpus.document("Legal", Text(TERM_TEXT, concept="supply"), name="Nachtrag_1.pdf")
+    keep = corpus.document("Legal", TERM_TEXT, keywords="supply", name="Rahmenvertrag.pdf")
+    other = corpus.document("Legal", TERM_TEXT, keywords="supply", name="Nachtrag_1.pdf")
     old = corpus.document(
         "Legal",
-        Text(TERM_TEXT, concept="supply"),
+        TERM_TEXT,
+        keywords="supply",
         name="Alt.pdf",
         uploader_id=alice.id,
         uploaded_at=T0 - timedelta(days=30),
@@ -806,7 +831,7 @@ def test_hits_name_their_best_passage(corpus: Corpus) -> None:
 
 def test_disabled_sub_queries_contribute_nothing(corpus: Corpus) -> None:
     exact = corpus.document("Legal", TERM_TEXT)
-    meaning = corpus.document("Legal", Text(FILLER, concept="supply"))
+    meaning = corpus.document("Legal", FILLER, keywords="supply")
     query = _query(TERM, "supply")
 
     assert set(_filtered(corpus, query, SearchFilter())) == {exact.id, meaning.id}
@@ -822,7 +847,7 @@ def test_disabled_sub_queries_contribute_nothing(corpus: Corpus) -> None:
 
 
 def test_min_similarity_only_raises_the_configured_threshold(corpus: Corpus) -> None:
-    d1 = corpus.document("Legal", Text(FILLER, concept="supply"))
+    d1 = corpus.document("Legal", FILLER, keywords="supply")
     query = _query("replacement components", "supply")
 
     assert _filtered(corpus, query, SearchFilter(min_similarity=0.0)) == [d1.id]
@@ -1180,3 +1205,31 @@ def test_the_fields_chunk_is_searchable_but_no_passage(corpus: Corpus) -> None:
     embedded = corpus.index.embedded_passages(corpus.all(), limit=10)
     assert [e.passage.text for e in embedded.passages] == [FILLER]
     assert embedded.total == 1
+
+
+def test_neighbors_are_page_specific_and_restricted_to_the_section_and_scope(
+    corpus: Corpus,
+) -> None:
+    document = corpus.document("Legal", FILLER, TERM_TEXT, "Other section")
+    with corpus.unit_of_work() as uow:
+        chunks = uow.chunks.list_for_document(document.id)
+        chunks = [
+            replace(
+                c,
+                headings=("A" if c.seq < 2 else "B",),
+                boxes=((0.1, 0.2, 0.8, 0.4),),
+                embedding_version=2,
+            )
+            for c in chunks
+        ]
+        uow.chunks.replace(document.id, chunks)
+        uow.commit()
+    seeds = corpus.index.passages(corpus.all(), SearchQuery(TERM), limit=1)
+    assert seeds[0].page == 2
+    assert seeds[0].boxes == chunks[1].boxes
+    (neighbor,) = corpus.index.neighbors(corpus.all(), seeds, SearchFilter())
+    assert neighbor.chunk_id == chunks[0].id
+    assert neighbor.page == 1
+    assert corpus.index.neighbors(corpus.scope("HR"), seeds, SearchFilter()) == []
+    selected = SearchFilter(chunk_ids=frozenset({seeds[0].chunk_id}))
+    assert corpus.index.neighbors(corpus.all(), seeds, selected) == []

@@ -146,7 +146,7 @@ def test_ac_13_1_an_exact_term_question_uses_the_pages_with_the_term(world: Api)
 
 def test_ac_13_2_every_source_identifies_a_passage_carol_can_find(world: Api) -> None:
     body = _body(_ask(world, "carol"))
-    search = world.client.post("/search", json={"query": QUESTION}, headers=world.headers("carol"))
+    search = world.client.post("/search", json={"query": TERM}, headers=world.headers("carol"))
     found = {hit["document_id"] for hit in search.json()["items"]}
 
     assert body["sources"]

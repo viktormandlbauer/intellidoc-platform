@@ -102,7 +102,7 @@ def test_ac_13_1_and_ac_13_2_carol_gets_an_answer_with_d1_and_its_page(
         assert source["repository_name"].startswith("Legal ")
         assert isinstance(source["cited"], bool)
     # AC-13.2: every source is a document carol finds by search.
-    assert world.d1 in world.ids("carol", question)
+    assert world.d1 in world.ids("carol", "Quartalsende")
 
 
 @pytest.mark.parametrize("actor", sorted(MAY_USE))

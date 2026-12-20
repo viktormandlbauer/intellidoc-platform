@@ -16,6 +16,14 @@ RUN .venv/bin/docling-tools models download layout tableformer --output-dir /opt
 # Tokenizer of the embedding model BAAI/bge-m3 (ADR-0014), so the chunker counts tokens as the
 # embedding service does; the same pinned revision as docker/embedding.Dockerfile.
 RUN .venv/bin/hf download BAAI/bge-m3         config.json tokenizer.json tokenizer_config.json special_tokens_map.json         sentencepiece.bpe.model         --revision 5617a9f61b028005a4858fdac845db406aefb181         --local-dir /opt/docling-models/bge-m3-tokenizer     && rm -rf /opt/docling-models/bge-m3-tokenizer/.cache
+# Optional local passage reranker. The API loads the weights only on first use.
+ARG WITH_RERANKER=false
+RUN if [ "$WITH_RERANKER" = true ]; then \
+        .venv/bin/hf download BAAI/bge-reranker-v2-m3 \
+            config.json tokenizer.json tokenizer_config.json special_tokens_map.json model.safetensors \
+            --revision 953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e \
+            --local-dir /opt/docling-models/bge-reranker-v2-m3; \
+    fi
 COPY README.md ./
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
