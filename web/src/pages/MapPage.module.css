@@ -1,4 +1,10 @@
+.nearest {
+  margin-inline: calc(-1 * var(--mantine-spacing-xs));
+  border-radius: var(--mantine-radius-sm);
+  transition: background-color var(--app-transition);
+}
+
 .nearest:hover,
 .nearest:focus-visible {
-  background: var(--mantine-color-default-hover);
+  background-color: var(--app-hover);
 }

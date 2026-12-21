@@ -18,7 +18,7 @@ function json(body: unknown, status = 200): Response {
 function renderApp() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
-    <MantineProvider>
+    <MantineProvider defaultColorScheme="auto">
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <MemoryRouter initialEntries={['/']}>
@@ -52,6 +52,7 @@ beforeAll(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   sessionStorage.clear()
+  localStorage.clear()
 })
 
 test('logs in with a form post and shows the app', async () => {
@@ -95,4 +96,24 @@ test("shows the API's message when the login fails", async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Log in' }))
 
   expect(await screen.findByText('Invalid username or password.')).toBeInTheDocument()
+})
+
+test('starts with the system theme and remembers a keyboard change on the next visit', async () => {
+  const matchMedia = window.matchMedia
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    ...matchMedia(query),
+    matches: query === '(prefers-color-scheme: dark)',
+  }))
+  const user = userEvent.setup()
+  const firstVisit = renderApp()
+  const toggle = await screen.findByRole('button', { name: 'Switch to light mode' })
+  expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', 'dark')
+  toggle.focus()
+  await user.keyboard('{Enter}')
+  expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', 'light')
+  firstVisit.unmount()
+
+  renderApp()
+  expect(await screen.findByRole('button', { name: 'Switch to dark mode' })).toBeVisible()
+  expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', 'light')
 })

@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { api, errorMessage, unwrap, type Template } from '../api/client'
 import { FIELD_TYPE_LABELS } from '../extraction/fields'
+import { TablePanel } from './TablePanel'
 
 interface Props {
   templates: readonly Template[]
@@ -50,16 +51,16 @@ export function TemplateList({ templates, canManage, onEdit, extra, extraHeader 
     })
   }
 
-  if (templates.length === 0) return <Text c="dimmed">No templates yet.</Text>
+  if (templates.length === 0) return <Text size="sm" c="dimmed">No templates yet.</Text>
 
   return (
-    <Table>
+    <TablePanel label={extra ? 'Global templates' : 'Templates'} minWidth={500}>
       <Table.Thead>
         <Table.Tr>
-          <Table.Th>Template</Table.Th>
-          <Table.Th>Fields</Table.Th>
+          <Table.Th miw={170}>Template</Table.Th>
+          <Table.Th miw={165}>Fields</Table.Th>
           {extra && <Table.Th>{extraHeader}</Table.Th>}
-          <Table.Th />
+          <Table.Th w={1} aria-label="Actions" />
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
@@ -68,9 +69,9 @@ export function TemplateList({ templates, canManage, onEdit, extra, extraHeader 
             <Table.Td>
               <Stack gap={2}>
                 <Group gap={6}>
-                  <Text fw={600}>{template.name}</Text>
+                  <Text size="sm" fw={600}>{template.name}</Text>
                   {template.repository_id === null && (
-                    <Badge size="xs" variant="light">
+                    <Badge size="sm" variant="default">
                       Global
                     </Badge>
                   )}
@@ -89,7 +90,7 @@ export function TemplateList({ templates, canManage, onEdit, extra, extraHeader 
               <Group gap={4}>
                 {template.fields.map((field) => (
                   <Tooltip key={field.key} label={`${field.key} · ${FIELD_TYPE_LABELS[field.type]}`}>
-                    <Badge variant="default" tt="none">
+                    <Badge variant="default" tt="none" fw={500}>
                       {field.label}
                     </Badge>
                   </Tooltip>
@@ -121,6 +122,6 @@ export function TemplateList({ templates, canManage, onEdit, extra, extraHeader 
           </Table.Tr>
         ))}
       </Table.Tbody>
-    </Table>
+    </TablePanel>
   )
 }

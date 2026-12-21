@@ -1,4 +1,18 @@
-import { ActionIcon, Alert, Badge, Button, Group, Select, Stack, Table, Text, TextInput, Tooltip } from '@mantine/core'
+import {
+  ActionIcon,
+  Alert,
+  Badge,
+  Button,
+  Flex,
+  Group,
+  Paper,
+  Select,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+  Tooltip,
+} from '@mantine/core'
 import { useForm } from '@mantine/form'
 import { modals } from '@mantine/modals'
 import { notifications } from '@mantine/notifications'
@@ -8,6 +22,7 @@ import { api, errorMessage, unwrap, type Member, type Role } from '../api/client
 import { MAX_PAGE_SIZE, queryKeys } from '../api/queries'
 import { useCurrentUser } from '../auth/useAuth'
 import { assignableRoles, canChangeMember, ROLE_LABELS } from '../auth/permissions'
+import { TablePanel } from './TablePanel'
 
 export function MembersPanel({ repositoryId }: { repositoryId: string }) {
   const user = useCurrentUser()
@@ -77,7 +92,10 @@ export function MembersPanel({ repositoryId }: { repositoryId: string }) {
 
   return (
     <Stack>
-      <form
+      <Paper
+        component="form"
+        withBorder
+        p="md"
         onSubmit={form.onSubmit((values) =>
           setRole.mutate(
             { username: values.username.trim(), role: values.role },
@@ -85,26 +103,37 @@ export function MembersPanel({ repositoryId }: { repositoryId: string }) {
           ),
         )}
       >
-        <Group align="flex-end">
-          <TextInput label="Username" placeholder="e.g. frank" {...form.getInputProps('username')} />
-          <Select label="Role" data={roleOptions} allowDeselect={false} {...form.getInputProps('role')} />
+        <Flex direction={{ base: 'column', md: 'row' }} align={{ md: 'flex-end' }} gap="sm">
+          <TextInput
+            label="Username"
+            placeholder="e.g. frank"
+            w={{ md: 240 }}
+            {...form.getInputProps('username')}
+          />
+          <Select
+            label="Role"
+            data={roleOptions}
+            w={{ md: 200 }}
+            allowDeselect={false}
+            {...form.getInputProps('role')}
+          />
           <Button type="submit" leftSection={<IconUserPlus size={16} />} loading={setRole.isPending}>
             Add or change
           </Button>
-        </Group>
-      </form>
+        </Flex>
+      </Paper>
 
       {members.isError && <Alert color="red">{errorMessage(members.error)}</Alert>}
 
-      {members.data && members.data.items.length === 0 && <Text c="dimmed">No members yet.</Text>}
+      {members.data && members.data.items.length === 0 && <Text size="sm" c="dimmed">No members yet.</Text>}
 
       {members.data && members.data.items.length > 0 && (
-        <Table>
+        <TablePanel label="Members" minWidth={400}>
           <Table.Thead>
             <Table.Tr>
               <Table.Th>User</Table.Th>
               <Table.Th>Role</Table.Th>
-              <Table.Th />
+              <Table.Th w={1} aria-label="Actions" />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -114,7 +143,7 @@ export function MembersPanel({ repositoryId }: { repositoryId: string }) {
                 <Table.Tr key={member.user_id}>
                   <Table.Td>
                     <Group gap="xs">
-                      <Text size="sm">{member.username}</Text>
+                      <Text size="sm" fw={500}>{member.username}</Text>
                       {!member.user_active && (
                         <Badge color="gray" size="xs">
                           inactive
@@ -138,7 +167,7 @@ export function MembersPanel({ repositoryId }: { repositoryId: string }) {
                         }
                       />
                     ) : (
-                      <Badge variant="light">{ROLE_LABELS[member.role]}</Badge>
+                      <Badge variant="default" size="sm">{ROLE_LABELS[member.role]}</Badge>
                     )}
                   </Table.Td>
                   <Table.Td>
@@ -159,7 +188,7 @@ export function MembersPanel({ repositoryId }: { repositoryId: string }) {
               )
             })}
           </Table.Tbody>
-        </Table>
+        </TablePanel>
       )}
     </Stack>
   )

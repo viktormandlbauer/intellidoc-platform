@@ -2,23 +2,22 @@ import {
   Alert,
   Anchor,
   Badge,
+  Box,
   Button,
-  Card,
   Collapse,
-  Divider,
-  Grid,
   Group,
   Pagination,
+  Paper,
   Stack,
   Text,
   TextInput,
   Title,
   Tooltip,
-  useMatches,
 } from '@mantine/core'
 import {
   IconAdjustmentsHorizontal,
   IconCheck,
+  IconFileSearch,
   IconFileText,
   IconFilter,
   IconForms,
@@ -36,6 +35,7 @@ import { AskPanel, ContextPanel, type FoundDocuments } from '../components/Conte
 import { FieldFiltersPanel } from '../components/FieldFiltersPanel'
 import { QueryBuilder } from '../components/QueryBuilder'
 import { SearchFiltersPanel } from '../components/SearchFiltersPanel'
+import { StepTitle } from '../components/StepTitle'
 import { formatDate } from '../format'
 import { documentViewerPath } from '../paths'
 import { useToggleContextDocument, useToggleContextPassage } from '../search/contexts'
@@ -63,11 +63,11 @@ import {
   writeFields,
   writeFilters,
 } from '../search/url'
+import classes from './FindPage.module.css'
 
 const PAGE_SIZE = 10
 const MAX_TEXT = 500
 const CONTEXT_PARAM = 'context'
-const SEPARATOR = '1px solid var(--mantine-color-default-border)'
 
 /**
  * The search and answer pipeline: 1 find candidates with filters, 2 collect whole documents or
@@ -94,8 +94,6 @@ export function FindPage() {
     [setParams],
   )
   const [found, setFound] = useState<FoundDocuments | null>(null)
-  // The three steps share one card: side by side from lg, stacked below, split by a line either way.
-  const sideBySide = useMatches({ base: false, lg: true })
 
   function selectContext(id: string | null) {
     setParams(
@@ -118,41 +116,39 @@ export function FindPage() {
   return (
     <Stack>
       <Title order={2}>Search and ask</Title>
-      <Card withBorder padding="md">
-        <Grid gap="xl">
-          <Grid.Col span={{ base: 12, lg: 7 }}>
-            <SearchPanel
-              filters={filters}
-              onFiltersChange={setFilters}
-              onFound={setFound}
+      <div className={classes.workspace}>
+        <Paper withBorder className={classes.pageSection}>
+          <SearchPanel
+            filters={filters}
+            onFiltersChange={setFilters}
+            onFound={setFound}
+            contextId={contextId}
+            selectedIds={new Set(context.data?.documents.map((d) => d.id))}
+            selectedPassageIds={new Set(context.data?.passages.map((p) => p.id))}
+          />
+        </Paper>
+        <Stack>
+          <Paper withBorder className={classes.pageSection}>
+            <ContextPanel
+              context={context.data}
               contextId={contextId}
-              selectedIds={new Set(context.data?.documents.map((d) => d.id))}
-              selectedPassageIds={new Set(context.data?.passages.map((p) => p.id))}
+              loading={context.isLoading}
+              onSelect={selectContext}
             />
-          </Grid.Col>
-          <Grid.Col span={{ base: 12, lg: 5 }} style={sideBySide ? { borderLeft: SEPARATOR } : undefined}>
-            <Stack gap="lg" pl={sideBySide ? 'md' : undefined}>
-              {!sideBySide && <Divider />}
-              <ContextPanel
-                context={context.data}
-                contextId={contextId}
-                loading={context.isLoading}
-                onSelect={selectContext}
-              />
-              <Divider />
-              <AskPanel
-                // A new target starts a new conversation.
-                key={contextId ?? 'filters'}
-                context={context.data}
-                repositoryIds={repositoryScope(filters)}
-                filters={toApiFilters(filters)}
-                filtered={activeFilterCount(filters) > 0}
-                found={found}
-              />
-            </Stack>
-          </Grid.Col>
-        </Grid>
-      </Card>
+          </Paper>
+          <Paper withBorder className={classes.pageSection}>
+            <AskPanel
+              // A new target starts a new conversation.
+              key={contextId ?? 'filters'}
+              context={context.data}
+              repositoryIds={repositoryScope(filters)}
+              filters={toApiFilters(filters)}
+              filtered={activeFilterCount(filters) > 0}
+              found={found}
+            />
+          </Paper>
+        </Stack>
+      </div>
     </Stack>
   )
 }
@@ -316,21 +312,17 @@ function SearchPanel({
   }
 
   return (
-    <Stack>
-      <Title order={4}>1 · Find candidates</Title>
+    <Stack gap="sm" className={classes.search}>
+      <StepTitle step={1}>Find candidates</StepTitle>
       <form onSubmit={submit}>
-        <Stack>
+        <Stack gap="sm">
           {/* The text gets the whole row with its button; the panels open from the row below. */}
-          <Group align="flex-end" wrap="nowrap">
+          <Group align="flex-end" wrap="nowrap" gap="xs">
             <TextInput
               flex={1}
               miw={0}
               label="Search"
-              placeholder={
-                builderOpen
-                  ? 'Optional with a filter: ranks the documents the filter selects'
-                  : 'Words, a phrase or an exact term such as a contract number'
-              }
+              placeholder={builderOpen ? 'Optional keywords' : 'Word or phrase'}
               value={input}
               onChange={(event) => setInput(event.currentTarget.value)}
               maxLength={MAX_TEXT}
@@ -340,7 +332,7 @@ function SearchPanel({
               Search
             </Button>
           </Group>
-          <Group gap="xs">
+          <Group gap={8} className={classes.tools}>
             <Button
               size="xs"
               variant={builderOpen ? 'light' : 'default'}
@@ -418,8 +410,17 @@ function SearchPanel({
       {problem && <Alert color="orange">{problem}</Alert>}
       {search.isError && <Alert color="red">{errorMessage(search.error)}</Alert>}
 
+      {request === null && !problem && !builderOpen && !showFilters && !showFields && (
+        <Stack className={classes.empty} align="center" justify="center" gap="xs">
+          <IconFileSearch size={42} stroke={1.3} aria-hidden />
+          <Text size="sm" maw={320}>
+            Search by keyword or meaning, then add documents or passages to a context.
+          </Text>
+        </Stack>
+      )}
+
       {search.data && (
-        <>
+        <Stack gap="xs" className={classes.results}>
           <Group justify="space-between">
             <Text size="sm" c="dimmed">
               {search.data.total === 1 ? '1 document' : `${search.data.total} documents`}
@@ -428,23 +429,25 @@ function SearchPanel({
             {/* A search by filter only never runs the semantic part; that is not a fallback. */}
             {!search.data.semantic && query !== null && <KeywordOnlyBadge />}
           </Group>
-          {search.data.items.map((hit) => (
-            <SearchHitCard
-              key={hit.document_id}
-              hit={hit}
-              selected={selectedIds.has(hit.document_id)}
-              passageSelected={hit.passage_id != null && selectedPassageIds.has(hit.passage_id)}
-              canSelect={contextId !== null}
-              busy={toggle.isPending && toggle.variables?.documentId === hit.document_id}
-              passageBusy={togglePassage.isPending && togglePassage.variables?.passageId === hit.passage_id}
-              onToggle={(selected) => toggle.mutate({ documentId: hit.document_id, selected })}
-              onTogglePassage={(selected) =>
-                hit.passage_id != null && togglePassage.mutate({ passageId: hit.passage_id, selected })
-              }
-            />
-          ))}
+          <Stack gap={4}>
+            {search.data.items.map((hit) => (
+              <SearchHitCard
+                key={hit.document_id}
+                hit={hit}
+                selected={selectedIds.has(hit.document_id)}
+                passageSelected={hit.passage_id != null && selectedPassageIds.has(hit.passage_id)}
+                canSelect={contextId !== null}
+                busy={toggle.isPending && toggle.variables?.documentId === hit.document_id}
+                passageBusy={togglePassage.isPending && togglePassage.variables?.passageId === hit.passage_id}
+                onToggle={(selected) => toggle.mutate({ documentId: hit.document_id, selected })}
+                onTogglePassage={(selected) =>
+                  hit.passage_id != null && togglePassage.mutate({ passageId: hit.passage_id, selected })
+                }
+              />
+            ))}
+          </Stack>
           {totalPages > 1 && <Pagination total={totalPages} value={page} onChange={setPage} />}
-        </>
+        </Stack>
       )}
     </Stack>
   )
@@ -476,15 +479,11 @@ function SearchHitCard({
   // A passage of a document that is in the context whole adds nothing, so it is not offered then.
   const canSelectPassage = canSelect && hit.passage_id != null && (!selected || passageSelected)
   return (
-    <Card
-      withBorder
-      padding="sm"
-      bg={selected || passageSelected ? 'var(--mantine-primary-color-light)' : undefined}
-    >
-      <Group justify="space-between" wrap="nowrap" align="flex-start">
+    <Box component="article" className={classes.hit} mod={{ selected: selected || passageSelected }}>
+      <Group className={classes.hitHeader} justify="space-between" wrap="nowrap" align="flex-start" gap="sm">
         <Stack gap={4} style={{ minWidth: 0 }}>
           <Anchor component={Link} to={documentViewerPath(hit.document_id, hit.page)} fw={600}>
-            <Group gap={6} wrap="nowrap">
+            <Group className={classes.hitTitle} gap={6} wrap="nowrap">
               <IconFileText size={18} />
               {hit.document_name}
             </Group>
@@ -494,7 +493,7 @@ function SearchHitCard({
           </Text>
         </Stack>
         {canSelect && (
-          <Stack gap={4} style={{ flexShrink: 0 }}>
+          <Stack gap={4} className={classes.hitActions} style={{ flexShrink: 0 }}>
             <Tooltip label="Ask about every page of this document">
               <Button
                 size="xs"
@@ -525,7 +524,7 @@ function SearchHitCard({
       {hit.fields.length > 0 && (
         <Group gap={6} mt={6}>
           {hit.template_name && (
-            <Badge size="sm" variant="light">
+            <Badge size="sm" variant="default" tt="none">
               {hit.template_name}
             </Badge>
           )}
@@ -540,6 +539,6 @@ function SearchHitCard({
       <Text size="sm" mt="xs" style={{ whiteSpace: 'pre-wrap' }}>
         {hit.excerpt}
       </Text>
-    </Card>
+    </Box>
   )
 }

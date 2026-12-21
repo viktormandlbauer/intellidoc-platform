@@ -3,9 +3,11 @@ import {
   Alert,
   Button,
   Group,
+  type InputWrapperProps,
   Modal,
   Paper,
   Select,
+  SimpleGrid,
   Stack,
   TagsInput,
   Text,
@@ -21,6 +23,7 @@ import { api, errorMessage, unwrap, type FieldType, type Template, type Template
 import { FIELD_KEY_PATTERN, FIELD_TYPE_LABELS, keyFromLabel } from '../extraction/fields'
 
 const MAX_FIELDS = 30
+const fieldOrder: InputWrapperProps['inputWrapperOrder'] = ['label', 'input', 'description', 'error']
 
 interface FieldDraft {
   key: string
@@ -169,7 +172,7 @@ function TemplateForm({
         {form.values.fields.map((field, index) => (
           <Paper key={index} withBorder p="sm">
             <Stack gap="xs">
-              <Group grow align="flex-start">
+              <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
                 <TextInput
                   label="Label"
                   maxLength={100}
@@ -186,6 +189,7 @@ function TemplateForm({
                 />
                 <TextInput
                   label="Key"
+                  inputWrapperOrder={fieldOrder}
                   description={field.stored ? 'Cannot be changed' : 'Used in the API and the search'}
                   maxLength={40}
                   disabled={field.stored}
@@ -194,16 +198,18 @@ function TemplateForm({
                 />
                 <Select
                   label="Type"
+                  inputWrapperOrder={fieldOrder}
                   description={field.stored ? 'Cannot be changed' : 'Values are checked against it'}
                   data={Object.entries(FIELD_TYPE_LABELS).map(([value, label]) => ({ value, label }))}
                   disabled={field.stored}
                   allowDeselect={false}
                   {...form.getInputProps(`fields.${index}.type`)}
                 />
-              </Group>
+              </SimpleGrid>
               {field.type === 'choice' && (
                 <TagsInput
                   label="Choices"
+                  inputWrapperOrder={fieldOrder}
                   description={field.stored ? 'Choices can be added, not removed' : 'Press Enter after each choice'}
                   maxTags={50}
                   {...form.getInputProps(`fields.${index}.choices`)}
@@ -212,6 +218,7 @@ function TemplateForm({
               <Group align="flex-end" wrap="nowrap">
                 <TextInput
                   flex={1}
+                  miw={0}
                   label="Instruction for the extraction"
                   placeholder="Optional, e.g. where the value usually is"
                   maxLength={500}

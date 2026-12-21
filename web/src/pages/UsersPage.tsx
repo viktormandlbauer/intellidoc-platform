@@ -25,6 +25,7 @@ import { useState } from 'react'
 import { api, errorMessage, unwrap, type User } from '../api/client'
 import { queryKeys } from '../api/queries'
 import { useCurrentUser } from '../auth/useAuth'
+import { TablePanel } from '../components/TablePanel'
 
 const PAGE_SIZE = 50
 const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -96,12 +97,12 @@ export function UsersPage() {
       {users.isError && <Alert color="red">{errorMessage(users.error)}</Alert>}
 
       {users.data && (
-        <Table highlightOnHover>
+        <TablePanel label="Users" minWidth={376}>
           <Table.Thead>
             <Table.Tr>
               <Table.Th>Username</Table.Th>
-              <Table.Th>Status</Table.Th>
-              <Table.Th />
+              <Table.Th miw={114}>Status</Table.Th>
+              <Table.Th w={1} aria-label="Actions" />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -109,14 +110,14 @@ export function UsersPage() {
               <Table.Tr key={user.id}>
                 <Table.Td>
                   <Group gap="xs">
-                    <Text size="sm">{user.username}</Text>
+                    <Text size="sm" fw={500}>{user.username}</Text>
                     {user.is_global_admin && (
-                      <Badge variant="light" size="xs">
+                      <Badge variant="default" size="sm">
                         Global Admin
                       </Badge>
                     )}
                     {user.id === currentUser.id && (
-                      <Badge variant="outline" size="xs">
+                      <Badge variant="light" size="sm">
                         you
                       </Badge>
                     )}
@@ -129,7 +130,7 @@ export function UsersPage() {
                 </Table.Td>
                 <Table.Td>
                   {user.active && (
-                    <Group gap={4} justify="flex-end">
+                    <Group gap={4} wrap="nowrap" justify="flex-end">
                       <Tooltip label="Edit">
                         <ActionIcon variant="subtle" aria-label={`Edit ${user.username}`} onClick={() => setEditing(user)}>
                           <IconPencil size={16} />
@@ -151,7 +152,7 @@ export function UsersPage() {
               </Table.Tr>
             ))}
           </Table.Tbody>
-        </Table>
+        </TablePanel>
       )}
 
       {totalPages > 1 && <Pagination total={totalPages} value={page} onChange={setPage} />}

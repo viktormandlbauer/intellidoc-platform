@@ -1,0 +1,20 @@
+.conditions {
+  container-type: inline-size;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  align-items: end;
+  gap: var(--mantine-spacing-xs);
+}
+
+@container (max-width: 32rem) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .selector {
+    grid-column: 1 / -1;
+  }
+}

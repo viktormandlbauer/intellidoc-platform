@@ -9,6 +9,7 @@ import { api, errorMessage, unwrap } from '../api/client'
 import { queryKeys, useRepositories } from '../api/queries'
 import { useCurrentUser } from '../auth/useAuth'
 import { ROLE_LABELS } from '../auth/permissions'
+import { TablePanel } from '../components/TablePanel'
 
 export function RepositoriesPage() {
   const user = useCurrentUser()
@@ -29,7 +30,7 @@ export function RepositoriesPage() {
       {repositories.isError && <Alert color="red">{errorMessage(repositories.error)}</Alert>}
 
       {repositories.data && repositories.data.items.length === 0 && (
-        <Text c="dimmed">
+        <Text size="sm" c="dimmed">
           {user.is_global_admin
             ? 'There are no repositories yet.'
             : 'You are not a member of any repository yet. Ask a Repo Admin to add you.'}
@@ -37,28 +38,28 @@ export function RepositoriesPage() {
       )}
 
       {repositories.data && repositories.data.items.length > 0 && (
-        <Table highlightOnHover>
+        <TablePanel label="Repositories" minWidth={260}>
           <Table.Thead>
             <Table.Tr>
               <Table.Th>Name</Table.Th>
-              <Table.Th>Your role</Table.Th>
+              <Table.Th miw={126}>Your role</Table.Th>
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
             {repositories.data.items.map((repository) => (
               <Table.Tr key={repository.id}>
                 <Table.Td>
-                  <Anchor component={Link} to={`/repositories/${repository.id}`}>
+                  <Anchor component={Link} to={`/repositories/${repository.id}`} size="sm" fw={500}>
                     {repository.name}
                   </Anchor>
                 </Table.Td>
                 <Table.Td>
-                  <Badge variant="light">{ROLE_LABELS[repository.role]}</Badge>
+                  <Badge variant="default" size="sm">{ROLE_LABELS[repository.role]}</Badge>
                 </Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
-        </Table>
+        </TablePanel>
       )}
 
       <CreateRepositoryModal opened={creating} onClose={close} />
