@@ -23,6 +23,7 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { api, errorMessage, unwrap, type MapPassage, type PassageMap } from '../api/client'
 import { PassageMapChart, PassageMapLegend } from '../components/PassageMapChart'
+import { TablePanel } from '../components/TablePanel'
 import { VERDICT_TEXT, formatSimilarity, verdict, type Thresholds } from '../map/geometry'
 import { LANGUAGE_LABEL } from '../map/palette'
 import { documentViewerPath } from '../paths'
@@ -73,7 +74,7 @@ export function MapPage() {
     <Stack>
       <div>
         <Title order={2}>Passage map</Title>
-        <Text c="dimmed" size="sm" maw="80ch">
+        <Text c="dimmed" size="sm" maw="80ch" mt={4}>
           Every dot is a passage you may read, placed by meaning: passages that say similar things lie
           close together. Ask a question to see where it lands and which passages are most similar to
           it, the ones meaning search and answers would use.
@@ -83,11 +84,12 @@ export function MapPage() {
       <Card withBorder padding="md">
         <Stack gap="sm">
           <form onSubmit={submit}>
-            <Group align="flex-end" wrap="nowrap">
+            <Group align="flex-end" gap="xs">
               <TextInput
-                flex={1}
+                flex={{ base: '1 1 100%', xs: 1 }}
+                miw={0}
                 label="Question"
-                placeholder="e.g. Wann muss die Rechnung bezahlt werden?"
+                placeholder="Wann ist die Rechnung fällig?"
                 value={input}
                 onChange={(event) => setInput(event.currentTarget.value)}
                 maxLength={MAX_QUESTION}
@@ -111,7 +113,7 @@ export function MapPage() {
             onChange={setRepositoryId}
             clearable
             searchable
-            maw={360}
+            maw={{ base: '100%', xs: 360 }}
           />
         </Stack>
       </Card>
@@ -180,11 +182,13 @@ export function MapPage() {
 
       {data && data.items.length > 0 && (
         <Box>
-          <Anchor component="button" size="sm" onClick={() => setShowTable((shown) => !shown)}>
+          <Anchor component="button" size="sm" aria-expanded={showTable} onClick={() => setShowTable((shown) => !shown)}>
             {showTable ? 'Hide' : 'Show'} all passages as a table
           </Anchor>
           <Collapse expanded={showTable}>
-            <PassageTable passages={data.items} />
+            <Box mt="xs">
+              <PassageTable passages={data.items} />
+            </Box>
           </Collapse>
         </Box>
       )}
@@ -228,15 +232,14 @@ function NearestPassages({ data, onActivate }: { data: PassageMap; onActivate: (
               onMouseLeave={() => onActivate(null)}
               onFocus={() => onActivate(n.index)}
               onBlur={() => onActivate(null)}
-              p={6}
-              style={{ borderRadius: 'var(--mantine-radius-sm)' }}
+              p="xs"
               className={classes.nearest}
             >
               <Group justify="space-between" wrap="nowrap" gap="xs">
                 <Text size="sm" fw={600} truncate>
                   {rank + 1}. {passage.document_name}
                 </Text>
-                <Text size="sm" fw={600} style={{ fontVariantNumeric: 'tabular-nums' }}>
+                <Text size="sm" fw={600} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
                   {formatSimilarity(n.similarity)}
                 </Text>
               </Group>
@@ -278,38 +281,36 @@ function SimilarityBar({ similarity, thresholds }: { similarity: number; thresho
 
 function PassageTable({ passages }: { passages: MapPassage[] }) {
   return (
-    <Table.ScrollContainer minWidth={640} mt="xs">
-      <Table striped fz="xs">
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>Document</Table.Th>
-            <Table.Th>Repository</Table.Th>
-            <Table.Th>Page</Table.Th>
-            <Table.Th>Language</Table.Th>
-            <Table.Th>Start of the passage</Table.Th>
+    <TablePanel label="All passages" minWidth={640} striped fz="xs">
+      <Table.Thead>
+        <Table.Tr>
+          <Table.Th>Document</Table.Th>
+          <Table.Th>Repository</Table.Th>
+          <Table.Th>Page</Table.Th>
+          <Table.Th>Language</Table.Th>
+          <Table.Th>Start of the passage</Table.Th>
+        </Table.Tr>
+      </Table.Thead>
+      <Table.Tbody>
+        {passages.map((p) => (
+          <Table.Tr key={p.chunk_id}>
+            <Table.Td>
+              <Anchor component={Link} to={documentViewerPath(p.document_id, p.page)} size="xs">
+                {p.document_name}
+              </Anchor>
+            </Table.Td>
+            <Table.Td>{p.repository_name}</Table.Td>
+            <Table.Td>{p.page}</Table.Td>
+            <Table.Td>{LANGUAGE_LABEL[p.language]}</Table.Td>
+            <Table.Td>
+              <Text size="xs" lineClamp={1}>
+                {p.excerpt}
+              </Text>
+            </Table.Td>
           </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {passages.map((p) => (
-            <Table.Tr key={p.chunk_id}>
-              <Table.Td>
-                <Anchor component={Link} to={documentViewerPath(p.document_id, p.page)} size="xs">
-                  {p.document_name}
-                </Anchor>
-              </Table.Td>
-              <Table.Td>{p.repository_name}</Table.Td>
-              <Table.Td>{p.page}</Table.Td>
-              <Table.Td>{LANGUAGE_LABEL[p.language]}</Table.Td>
-              <Table.Td>
-                <Text size="xs" lineClamp={1}>
-                  {p.excerpt}
-                </Text>
-              </Table.Td>
-            </Table.Tr>
-          ))}
-        </Table.Tbody>
-      </Table>
-    </Table.ScrollContainer>
+        ))}
+      </Table.Tbody>
+    </TablePanel>
   )
 }
 

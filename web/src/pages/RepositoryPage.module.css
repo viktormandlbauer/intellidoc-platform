@@ -1,0 +1,15 @@
+/* A single tab strip keeps the selected underline next to its panel on narrow screens. */
+.tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+
+  & [role='tab']:focus-visible {
+    outline-offset: -2px;
+  }
+
+  @media (max-width: $mantine-breakpoint-xs) {
+    & [role='tab'] {
+      padding-inline: var(--mantine-spacing-xs);
+    }
+  }
+}

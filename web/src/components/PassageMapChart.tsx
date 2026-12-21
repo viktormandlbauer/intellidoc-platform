@@ -7,7 +7,8 @@ import { LANGUAGES } from '../map/palette'
 
 const PAD = 24
 const HIT_RADIUS = 14
-const DIMMED = 0.18
+const DIMMED = 0.28
+const TOOLTIP_WIDTH = 320
 
 interface Props {
   passages: MapPassage[]
@@ -64,6 +65,7 @@ export function PassageMapChart({
     near.has(index) ||
     (highlightRepositoryId === null ? question === null : passages[index].repository_id === highlightRepositoryId)
   const tooltip = hovered === null ? null : passages[hovered]
+  const point = hovered === null ? null : screen[hovered]
 
   return (
     <Box ref={ref} pos="relative" h={height}>
@@ -108,7 +110,7 @@ export function PassageMapChart({
                 cy={screen[index].y}
                 r={big ? 6 : 4}
                 fill={colour[passage.language]}
-                stroke={focus === index ? 'var(--mantine-color-text)' : 'var(--mantine-color-body)'}
+                stroke={focus === index ? 'var(--mantine-color-text)' : 'var(--app-surface)'}
                 strokeWidth={2}
                 opacity={shown(index) ? 1 : DIMMED}
               />
@@ -117,18 +119,18 @@ export function PassageMapChart({
           {question && <QuestionMarker x={fit.x(question.x)} y={fit.y(question.y)} text={question.text} width={width} />}
         </svg>
       )}
-      {tooltip && hovered !== null && (
+      {tooltip && point && hovered !== null && (
         <Paper
           withBorder
           shadow="sm"
           p="xs"
-          maw={320}
+          maw={Math.min(width, TOOLTIP_WIDTH)}
           style={{
             position: 'absolute',
             pointerEvents: 'none',
             zIndex: 2,
-            left: Math.min(screen[hovered].x + 12, Math.max(0, width - 320)),
-            top: Math.min(screen[hovered].y + 12, height - 120),
+            left: Math.min(point.x + 12, Math.max(0, width - TOOLTIP_WIDTH)),
+            ...(point.y < height / 2 ? { top: point.y + 12 } : { bottom: height - point.y + 12 }),
           }}
         >
           <Text size="sm" fw={600} truncate>
@@ -163,7 +165,7 @@ function QuestionMarker({ x, y, text, width }: { x: number; y: number; text: str
         height={12}
         transform={`rotate(45 ${x} ${y})`}
         fill="var(--mantine-color-text)"
-        stroke="var(--mantine-color-body)"
+        stroke="var(--app-surface)"
         strokeWidth={2}
       />
       <text
@@ -173,7 +175,7 @@ function QuestionMarker({ x, y, text, width }: { x: number; y: number; text: str
         fontSize={12}
         fontWeight={600}
         fill="var(--mantine-color-text)"
-        stroke="var(--mantine-color-body)"
+        stroke="var(--app-surface)"
         strokeWidth={4}
         strokeLinejoin="round"
         paintOrder="stroke"
@@ -188,16 +190,16 @@ function QuestionMarker({ x, y, text, width }: { x: number; y: number; text: str
 export function PassageMapLegend({ counts }: { counts: Record<string, number> }) {
   const scheme = useComputedColorScheme('light')
   return (
-    <Group gap="md">
+    <Group gap="sm">
       {LANGUAGES.filter((l) => counts[l.key]).map((l) => (
-        <Group key={l.key} gap={6}>
+        <Group key={l.key} gap={6} wrap="nowrap">
           <Box w={10} h={10} style={{ borderRadius: '50%', background: scheme === 'dark' ? l.dark : l.light }} />
           <Text size="xs" c="dimmed">
             {l.label} ({counts[l.key]})
           </Text>
         </Group>
       ))}
-      <Group gap={6}>
+      <Group gap={6} wrap="nowrap">
         <Box w={9} h={9} bg="var(--mantine-color-text)" style={{ transform: 'rotate(45deg)' }} />
         <Text size="xs" c="dimmed">
           Question

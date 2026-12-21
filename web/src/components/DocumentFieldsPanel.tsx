@@ -96,10 +96,14 @@ export function DocumentFieldsPanel({ document, onGoToPage }: Props) {
   return (
     <Paper withBorder p="md">
       <Stack gap="sm">
-        <Group justify="space-between" align="flex-start">
-          <Group gap="xs">
+        <Group justify="space-between" gap="sm">
+          <Group gap="xs" miw={0}>
             <Title order={5}>Extracted fields</Title>
-            {data.template && <Badge variant="light">{data.template.name}</Badge>}
+            {data.template && (
+              <Badge variant="default" tt="none" maw="100%">
+                {data.template.name}
+              </Badge>
+            )}
             {data.status && (
               <Badge color={STATUS_COLORS[data.status]} variant="dot">
                 {EXTRACTION_STATUS_LABELS[data.status]}
@@ -118,6 +122,7 @@ export function DocumentFieldsPanel({ document, onGoToPage }: Props) {
               <Select
                 size="xs"
                 w={220}
+                maw="100%"
                 aria-label="Template"
                 data={[
                   { value: NO_TEMPLATE, label: 'No template' },
@@ -166,7 +171,7 @@ export function DocumentFieldsPanel({ document, onGoToPage }: Props) {
         )}
 
         {data.template !== null && specs.length > 0 && (
-          <Table>
+          <Table highlightOnHover aria-label="Extracted fields" horizontalSpacing="xs" style={{ overflowWrap: 'anywhere' }}>
             <Table.Tbody>
               {specs.map((spec) => (
                 <FieldRow
@@ -215,12 +220,12 @@ function FieldRow({ documentId, spec, value, canChange, onGoToPage, onSaved }: F
 
   return (
     <Table.Tr>
-      <Table.Td w="30%">
+      <Table.Th scope="row" w="30%">
         <Text size="sm" fw={500}>
           {spec.label}
         </Text>
-      </Table.Td>
-      <Table.Td>
+      </Table.Th>
+      <Table.Td colSpan={draft === null ? 1 : 2}>
         {draft === null ? (
           <Group gap="xs">
             <Text size="sm" c={value ? undefined : 'dimmed'}>
@@ -243,6 +248,7 @@ function FieldRow({ documentId, spec, value, canChange, onGoToPage, onSaved }: F
               {spec.type === 'choice' ? (
                 <Select
                   size="xs"
+                  miw={0}
                   aria-label={spec.label}
                   data={spec.choices}
                   value={draft === '' ? null : draft}
@@ -251,6 +257,7 @@ function FieldRow({ documentId, spec, value, canChange, onGoToPage, onSaved }: F
               ) : (
                 <TextInput
                   size="xs"
+                  miw={0}
                   aria-label={spec.label}
                   placeholder={spec.type === 'date' ? 'YYYY-MM-DD' : spec.type === 'number' ? '1234.56' : undefined}
                   value={draft}
@@ -283,8 +290,8 @@ function FieldRow({ documentId, spec, value, canChange, onGoToPage, onSaved }: F
           </Stack>
         )}
       </Table.Td>
-      <Table.Td w={80}>
-        {canChange && draft === null && (
+      {canChange && draft === null && (
+        <Table.Td w={80}>
           <Group gap={4} wrap="nowrap" justify="flex-end">
             <Tooltip label="Correct">
               <ActionIcon variant="subtle" aria-label={`Correct ${spec.label}`} onClick={() => setDraft(value?.value ?? '')}>
@@ -305,8 +312,8 @@ function FieldRow({ documentId, spec, value, canChange, onGoToPage, onSaved }: F
               </Tooltip>
             )}
           </Group>
-        )}
-      </Table.Td>
+        </Table.Td>
+      )}
     </Table.Tr>
   )
 }

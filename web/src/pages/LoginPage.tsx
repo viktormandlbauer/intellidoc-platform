@@ -1,9 +1,10 @@
-import { Alert, Button, Center, Paper, PasswordInput, Stack, TextInput, Title } from '@mantine/core'
+import { Alert, Button, Center, Group, Paper, PasswordInput, Stack, TextInput, Title } from '@mantine/core'
 import { useForm } from '@mantine/form'
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { errorMessage } from '../api/client'
 import { useAuth } from '../auth/useAuth'
+import { ThemeToggle } from '../components/ThemeToggle'
 
 export function LoginPage() {
   const { login } = useAuth()
@@ -35,11 +36,17 @@ export function LoginPage() {
   }
 
   return (
-    <Center h="100vh" p="md">
-      <Paper withBorder shadow="sm" p="xl" w={380}>
+    <Center mih="100dvh" p="md" bg="var(--app-canvas)">
+      <Paper withBorder shadow="sm" p={{ base: 'lg', xs: 'xl' }} w="100%" maw={400}>
         <form onSubmit={form.onSubmit(submit)}>
           <Stack>
-            <Title order={2}>IntelliDoc</Title>
+            <Group justify="space-between" mb={4}>
+              <Group gap="xs">
+                <img src="/favicon.svg" width={32} height={32} alt="" />
+                <Title order={2}>IntelliDoc</Title>
+              </Group>
+              <ThemeToggle />
+            </Group>
             {error !== null && (
               <Alert color="red" title="Login failed">
                 {error}
@@ -51,7 +58,7 @@ export function LoginPage() {
               autoComplete="current-password"
               {...form.getInputProps('password')}
             />
-            <Button type="submit" loading={submitting}>
+            <Button type="submit" mt={4} loading={submitting}>
               Log in
             </Button>
           </Stack>

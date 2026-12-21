@@ -1,0 +1,78 @@
+.workspace {
+  display: grid;
+  gap: var(--mantine-spacing-md);
+  grid-template-columns: minmax(0, 1fr);
+
+  @media (min-width: $mantine-breakpoint-lg) {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+}
+
+.pageSection {
+  padding: var(--mantine-spacing-lg);
+
+  @media (max-width: $mantine-breakpoint-xs) {
+    padding: var(--mantine-spacing-md);
+  }
+}
+
+.search {
+  height: 100%;
+}
+
+.empty {
+  border-top: 1px solid var(--app-border);
+  flex: 1;
+  padding-block: var(--mantine-spacing-xl);
+  color: var(--mantine-color-dimmed);
+  text-align: center;
+
+  @media (width < $mantine-breakpoint-lg) {
+    display: none;
+  }
+}
+
+.results {
+  border-top: 1px solid var(--app-border);
+  padding-top: var(--mantine-spacing-md);
+}
+
+.hit {
+  padding: var(--mantine-spacing-sm);
+  margin-inline: calc(-1 * var(--mantine-spacing-sm));
+  border-radius: var(--mantine-radius-default);
+  transition: background-color var(--app-transition);
+}
+
+.hit[data-selected] {
+  background-color: color-mix(in srgb, var(--mantine-primary-color-light) 60%, var(--app-surface));
+}
+
+.hit:focus-within:not([data-selected]) {
+  background-color: var(--app-subtle);
+}
+
+@media (hover: hover) {
+  .hit:hover:not([data-selected]) {
+    background-color: var(--app-subtle);
+  }
+}
+
+.hitTitle svg {
+  flex-shrink: 0;
+}
+
+@media (max-width: $mantine-breakpoint-xs) {
+  .tools button {
+    padding-inline: var(--mantine-spacing-xs);
+  }
+
+  .hitHeader {
+    flex-direction: column;
+  }
+
+  .hitActions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}

@@ -95,8 +95,8 @@ export function DocumentViewerPage() {
 
   return (
     <Stack maw={1000}>
-      <Group justify="space-between">
-        <Stack gap={2}>
+      <Group justify="space-between" gap="sm">
+        <Stack gap={6} align="flex-start" miw={0} className={styles.metadata}>
           {info.data && (
             <Anchor component={Link} to={`/repositories/${info.data.repository_id}`} size="sm">
               <Group gap={4}>
@@ -130,9 +130,14 @@ export function DocumentViewerPage() {
       {info.data && <DocumentFieldsPanel document={info.data} onGoToPage={goTo} />}
 
       {pageCount !== null && pageCount > 1 && (
-        <Group justify="center">
-          <Pagination total={pageCount} value={page} onChange={(newPage) => goTo(newPage)} siblings={2} />
-        </Group>
+        <Pagination
+          className={styles.pagination}
+          total={pageCount}
+          value={page}
+          onChange={(newPage) => goTo(newPage)}
+          siblings={2}
+          gap={4}
+        />
       )}
 
       {activeValue && pageText?.page === page && !activeMarked && (
@@ -165,6 +170,7 @@ export function DocumentViewerPage() {
           >
             <Page
               inputRef={pageRef}
+              className={styles.page}
               pageNumber={page}
               width={width > 0 ? width : undefined}
               onGetTextSuccess={({ items }) => setPageText({ page, items })}

@@ -54,7 +54,7 @@ function GroupEditor({ group, level, editor }: { group: GroupBlock; level: numbe
   return (
     <Paper
       withBorder
-      p="sm"
+      p={{ base: 'xs', xs: 'sm' }}
       radius="md"
       role="group"
       aria-label={root ? 'Filter' : `${OPERATOR_LABELS[group.operator]} group`}
@@ -62,7 +62,7 @@ function GroupEditor({ group, level, editor }: { group: GroupBlock; level: numbe
       bg={group.exclude ? 'var(--mantine-color-red-light)' : undefined}
     >
       <Stack gap="xs">
-        <Group gap="xs" justify="space-between" wrap="nowrap">
+        <Group gap="xs" justify="space-between">
           <Group gap="xs">
             {!root && <ExcludeChip checked={group.exclude} onChange={(exclude) => change({ exclude })} />}
             <SegmentedControl
@@ -136,6 +136,7 @@ function TermEditor({ term, editor }: { term: TermBlock; editor: Editor }) {
       <ExcludeChip checked={term.exclude} onChange={(exclude) => change({ exclude })} />
       <TextInput
         flex={1}
+        miw={0}
         size="sm"
         aria-label="Filter term"
         placeholder="Word, phrase or term such as 2024-117"

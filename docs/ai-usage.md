@@ -28,6 +28,7 @@ This document records where AI was used in phase 1 (requirements), phase 2 (arch
 | 16 | Phase 5b: generated answers with page-level sources | Phase 5a code, ADR-0010, sequence diagram §8, `architecture.md` §4.2, ERD, US-13, the team's model choice | ADR-0015, answer use case and endpoint, `AnswerModel` port with an OpenAI-compatible adapter, settings table, answer model service, tests, Compose, CI and doc changes | *To be completed*; see 16.5 |
 | 17 | Demo web client | ADR-0013, the API's OpenAPI specification, `domain/access.py`, the team's choice of scope, serving and UI library | `web/` (React, TypeScript, Vite, Mantine), generated API types, tests, Caddy image and Compose service, CI job, doc changes | *To be completed*; see 17.5 |
 | 18 | ADR for the reverse proxy | The team's choice of Caddy, ADR-0012, ADR-0013, NFR-4, NFR-9, A-4 | ADR-0016 (proposed), A-4 moved to the decided constraints, references in `mvp.md`, ADR-0013 and Compose | *To be completed*; see 18.4 |
+| 23 | Web client UI/UX refinement | Design brief and existing React and Mantine components | Emerald theme, clearer search steps, responsive controls and role icons | Implemented, pending team review (23.3) |
 
 ## 1. Review of the first draft
 
@@ -927,7 +928,38 @@ Extended in the same session at the user's request, because extraction on CPU is
 - Does the chosen DeepInfra model return valid structured output for our templates, and are its values better than the local model's (NFR-10)?
 - Do the answers' citations hold up with the external model (NFR-3)?
 
-## 23. Lessons learned [Team]
+## 23. Web client UI/UX refinement
+
+OpenAI Codex assisted with the frontend changes on 21 December 2026.
+
+### 23.1 Prompt (excerpts)
+
+```text
+This is an incremental visual refinement. Preserve the existing design
+language, application structure and functionality.
+
+Pay particular attention to the "Search and ask" page and its three
+sections: Find candidates, Context and Ask.
+```
+
+The brief requested an emerald palette, clearer visual hierarchy, subtle interaction feedback and an accessible theme switcher.
+A follow-up requested a role icon next to the username in the header.
+
+### 23.2 Result and checks
+
+- Codex defined the emerald scale and neutral surfaces in the Mantine theme. White text on the proposed `#10B981` had a contrast ratio of about 2.5:1, so filled buttons use darker shades with ratios of 5.5:1 in light mode and 4.8:1 in dark mode.
+- The web client follows the system theme on first use and remembers the user's choice. The three search steps have distinct panels. Filters stack on narrow screens, wide tables scroll within their panels and transitions respect reduced motion.
+- The header pairs the Global Admin badge with a user-and-shield icon. Other accounts use a user-circle icon because Reader, Contributor and Repo Admin depend on the repository. The changes leave permissions, routing, API calls and the backend unchanged.
+
+Type checking, linting and the production build passed. All 76 frontend tests passed with one worker and a longer timeout after four tests timed out in parallel.
+Browser checks used sample data on desktop, tablet and mobile in both themes. They revealed clipped dates and role labels on narrow screens, which Codex corrected.
+
+### 23.3 [Team assessment]
+
+- Can readers distinguish the search results, the active context and the scope of a question when using the keyboard?
+- With representative PDFs in both themes, are extracted values, active highlights and nearby passages easy to distinguish?
+
+## 24. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

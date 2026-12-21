@@ -1,8 +1,9 @@
-import { ActionIcon, Button, Chip, Group, Select, Stack, TagsInput, Text, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Button, Chip, Group, Select, SimpleGrid, Stack, TagsInput, Text, TextInput, Tooltip } from '@mantine/core'
 import { IconPlus, IconTrash } from '@tabler/icons-react'
 import type { FieldFacet, FieldOperator, Template } from '../api/client'
 import { OPERATORS, OPERATOR_LABELS, type ConditionDraft } from '../extraction/fields'
 import type { FieldState } from '../search/fields'
+import classes from './FieldFiltersPanel.module.css'
 
 const RELEVANCE = ''
 
@@ -43,10 +44,9 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
   }
 
   return (
-    <Stack gap="sm">
-      <Group align="flex-end">
+    <Stack gap="sm" className={classes.conditions}>
+      <SimpleGrid type="container" cols={{ base: 1, '24rem': 2 }} spacing="sm">
         <Select
-          w={260}
           label="Template"
           placeholder="Choose a template"
           data={templates.map((t) => ({ value: t.id, label: t.name }))}
@@ -58,7 +58,6 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
         />
         {template && (
           <Select
-            w={260}
             label="Order"
             data={[
               { value: RELEVANCE, label: 'Relevance' },
@@ -76,7 +75,7 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
             allowDeselect={false}
           />
         )}
-      </Group>
+      </SimpleGrid>
 
       {template === undefined && (
         <Text size="sm" c="dimmed">
@@ -88,9 +87,9 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
         value.conditions.map((condition) => {
           const field = template.fields.find((f) => f.key === condition.key) ?? template.fields[0]
           return (
-            <Group key={condition.id} align="flex-end" wrap="nowrap">
+            <div key={condition.id} className={classes.row}>
               <Select
-                w={200}
+                className={classes.selector}
                 aria-label="Field"
                 data={template.fields.map((f) => ({ value: f.key, label: f.label }))}
                 value={condition.key}
@@ -101,7 +100,7 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
                 allowDeselect={false}
               />
               <Select
-                w={150}
+                className={classes.selector}
                 aria-label="Operator"
                 data={OPERATORS[field.type].map((op) => ({ value: op, label: OPERATOR_LABELS[op] }))}
                 value={condition.operator}
@@ -110,7 +109,6 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
               />
               {condition.operator === 'any_of' && (
                 <TagsInput
-                  flex={1}
                   aria-label="Values"
                   data={field.choices}
                   value={condition.values}
@@ -119,7 +117,6 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
               )}
               {condition.operator !== 'any_of' && condition.operator !== 'has_value' && field.type === 'choice' && (
                 <Select
-                  flex={1}
                   aria-label="Value"
                   data={field.choices}
                   value={condition.values[0] ?? null}
@@ -128,14 +125,13 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
               )}
               {condition.operator !== 'any_of' && condition.operator !== 'has_value' && field.type !== 'choice' && (
                 <TextInput
-                  flex={1}
                   aria-label="Value"
                   placeholder={field.type === 'date' ? 'YYYY-MM-DD' : field.type === 'number' ? '1000' : undefined}
                   value={condition.values[0] ?? ''}
                   onChange={(event) => changeCondition(condition.id, { values: [event.currentTarget.value] })}
                 />
               )}
-              {condition.operator === 'has_value' && <div style={{ flex: 1 }} />}
+              {condition.operator === 'has_value' && <div />}
               <Tooltip label="Remove condition">
                 <ActionIcon
                   variant="subtle"
@@ -147,7 +143,7 @@ export function FieldFiltersPanel({ value, onChange, templates, facets }: Props)
                   <IconTrash size={16} />
                 </ActionIcon>
               </Tooltip>
-            </Group>
+            </div>
           )
         })}
 

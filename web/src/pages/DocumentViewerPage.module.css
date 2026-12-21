@@ -1,3 +1,23 @@
+.metadata {
+  overflow-wrap: anywhere;
+}
+
+.pagination {
+  display: flex;
+  justify-content: center;
+}
+
+/* The PDF canvas stays white even when the viewer controls use the dark scheme. */
+.page {
+  color-scheme: only light;
+  color: var(--mantine-color-dark-8);
+}
+
+.page :global(.textLayer) ::selection {
+  color: transparent;
+  background-color: color-mix(in srgb, var(--mantine-primary-color-5) 30%, transparent);
+}
+
 /* Extracted values in the PDF's text layer: its text is transparent, so only the background
    shows over the rendered page; the active field is the one whose page link was followed. */
 .mark {

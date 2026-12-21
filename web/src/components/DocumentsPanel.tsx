@@ -13,6 +13,7 @@ import { canDeactivateDocument, canUpload } from '../auth/permissions'
 import { formatBytes } from '../format'
 import { documentViewerPath } from '../paths'
 import { StatusBadge } from './StatusBadge'
+import { TablePanel } from './TablePanel'
 
 const PAGE_SIZE = 50
 
@@ -78,31 +79,31 @@ export function DocumentsPanel({ repository }: { repository: Repository }) {
 
       {documents.isError && <Alert color="red">{errorMessage(documents.error)}</Alert>}
 
-      {documents.data && documents.data.items.length === 0 && <Text c="dimmed">No documents yet.</Text>}
+      {documents.data && documents.data.items.length === 0 && <Text size="sm" c="dimmed">No documents yet.</Text>}
 
       {documents.data && documents.data.items.length > 0 && (
-        <Table highlightOnHover>
+        <TablePanel label="Documents" minWidth={640}>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Status</Table.Th>
+              <Table.Th miw={160}>Name</Table.Th>
+              <Table.Th miw={150}>Status</Table.Th>
               <Table.Th>Size</Table.Th>
-              <Table.Th>Uploaded</Table.Th>
-              <Table.Th />
+              <Table.Th miw={168}>Uploaded</Table.Th>
+              <Table.Th w={1} aria-label="Actions" />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
             {documents.data.items.map((document) => (
               <Table.Tr key={document.id}>
                 <Table.Td>
-                  <Anchor component={Link} to={documentViewerPath(document.id)}>
+                  <Anchor component={Link} to={documentViewerPath(document.id)} size="sm" fw={500}>
                     {document.name}
                   </Anchor>
                 </Table.Td>
                 <Table.Td>
                   <StatusBadge status={document.status} />
                 </Table.Td>
-                <Table.Td>{formatBytes(document.size_bytes)}</Table.Td>
+                <Table.Td style={{ whiteSpace: 'nowrap' }}>{formatBytes(document.size_bytes)}</Table.Td>
                 <Table.Td>
                   <Text size="sm">{dateFormat.format(new Date(document.uploaded_at))}</Text>
                   <Text size="xs" c="dimmed">
@@ -126,7 +127,7 @@ export function DocumentsPanel({ repository }: { repository: Repository }) {
               </Table.Tr>
             ))}
           </Table.Tbody>
-        </Table>
+        </TablePanel>
       )}
 
       {totalPages > 1 && <Pagination total={totalPages} value={page} onChange={setPage} />}
@@ -202,25 +203,32 @@ function UploadZone({ repository, onUploaded }: { repository: Repository; onUplo
           allowDeselect={false}
         />
       )}
-      <Dropzone onDrop={(files) => void upload(files)} onReject={reject} accept={PDF_MIME_TYPE} loading={uploading}>
-      <Group justify="center" gap="md" mih={90} style={{ pointerEvents: 'none' }}>
-        <Dropzone.Accept>
-          <IconUpload size={36} stroke={1.5} />
-        </Dropzone.Accept>
-        <Dropzone.Reject>
-          <IconX size={36} stroke={1.5} />
-        </Dropzone.Reject>
-        <Dropzone.Idle>
-          <IconFileTypePdf size={36} stroke={1.5} />
-        </Dropzone.Idle>
-        <div>
-          <Text size="lg">Drop PDFs here or click to choose files</Text>
-          <Text size="sm" c="dimmed">
-            The server checks each file and its size; processing runs in the background.
-          </Text>
-        </div>
-      </Group>
-    </Dropzone>
+      <Dropzone
+        onDrop={(files) => void upload(files)}
+        onReject={reject}
+        accept={PDF_MIME_TYPE}
+        loading={uploading}
+        role="button"
+        aria-label="Upload PDFs"
+      >
+        <Group justify="center" gap="sm" mih={76} ta={{ base: 'center', sm: 'left' }}>
+          <Dropzone.Accept>
+            <IconUpload size={32} stroke={1.5} />
+          </Dropzone.Accept>
+          <Dropzone.Reject>
+            <IconX size={32} stroke={1.5} />
+          </Dropzone.Reject>
+          <Dropzone.Idle>
+            <IconFileTypePdf size={32} stroke={1.5} color="var(--mantine-color-dimmed)" />
+          </Dropzone.Idle>
+          <div>
+            <Text size="sm" fw={600}>Drop PDFs here or click to choose files</Text>
+            <Text size="sm" c="dimmed">
+              The server checks each file and its size; processing runs in the background.
+            </Text>
+          </div>
+        </Group>
+      </Dropzone>
     </Stack>
   )
 }

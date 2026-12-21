@@ -8,6 +8,7 @@ import { DocumentsPanel } from '../components/DocumentsPanel'
 import { MembersPanel } from '../components/MembersPanel'
 import { RepositorySettingsPanel } from '../components/RepositorySettingsPanel'
 import { RepositoryTemplatesPanel } from '../components/RepositoryTemplatesPanel'
+import classes from './RepositoryPage.module.css'
 
 export function RepositoryPage() {
   const { repositoryId = '' } = useParams()
@@ -31,10 +32,10 @@ export function RepositoryPage() {
       <BackLink />
       <Group gap="sm">
         <Title order={2}>{data.name}</Title>
-        <Badge variant="light">{ROLE_LABELS[data.role]}</Badge>
+        <Badge variant="default" size="sm">{ROLE_LABELS[data.role]}</Badge>
       </Group>
       <Tabs defaultValue="documents" keepMounted={false}>
-        <Tabs.List>
+        <Tabs.List aria-label="Repository" className={classes.tabs}>
           <Tabs.Tab value="documents">Documents</Tabs.Tab>
           {manage && <Tabs.Tab value="members">Members</Tabs.Tab>}
           {manage && <Tabs.Tab value="templates">Templates</Tabs.Tab>}
@@ -65,7 +66,7 @@ export function RepositoryPage() {
 
 function BackLink() {
   return (
-    <Anchor component={Link} to="/repositories" size="sm">
+    <Anchor component={Link} to="/repositories" size="sm" w="fit-content">
       <Group gap={4}>
         <IconArrowLeft size={14} />
         <Text inherit>All repositories</Text>

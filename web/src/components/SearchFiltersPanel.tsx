@@ -1,4 +1,4 @@
-import { Button, Chip, Group, MultiSelect, Slider, Stack, Text, TextInput, Tooltip } from '@mantine/core'
+import { Button, Chip, Group, MultiSelect, SimpleGrid, Slider, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import type { Facets, Repository } from '../api/client'
 import { DEFAULT_FILTERS, MATCH_KINDS, dateRangeError, type FilterState } from '../search/filters'
 
@@ -25,7 +25,7 @@ export function SearchFiltersPanel({ value, onChange, repositories, facets, know
 
   return (
     <Stack gap="sm">
-      <Group grow align="flex-start">
+      <SimpleGrid type="container" cols={{ base: 1, '24rem': 2 }} spacing="sm">
         <MultiSelect
           label="Repositories"
           placeholder={value.repositoryIds.length === 0 ? 'All my repositories' : undefined}
@@ -45,8 +45,8 @@ export function SearchFiltersPanel({ value, onChange, repositories, facets, know
           clearable
           searchable
         />
-      </Group>
-      <Group grow align="flex-start">
+      </SimpleGrid>
+      <SimpleGrid type="container" cols={{ base: 1, '34rem': 3 }} spacing="sm">
         <TextInput
           label="Document name contains"
           value={value.name}
@@ -66,7 +66,7 @@ export function SearchFiltersPanel({ value, onChange, repositories, facets, know
           value={value.uploadedTo}
           onChange={(event) => set('uploadedTo', event.currentTarget.value)}
         />
-      </Group>
+      </SimpleGrid>
       <Group align="flex-end" justify="space-between">
         <Stack gap={4}>
           <Text size="sm" fw={500}>
@@ -94,6 +94,7 @@ export function SearchFiltersPanel({ value, onChange, repositories, facets, know
             Minimum meaning similarity: {value.minSimilarity === 0 ? 'default' : value.minSimilarity.toFixed(2)}
           </Text>
           <Slider
+            thumbLabel="Minimum meaning similarity"
             min={0}
             max={1}
             step={0.05}

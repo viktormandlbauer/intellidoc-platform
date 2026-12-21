@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Stack, TextInput } from '@mantine/core'
+import { Alert, Button, Group, Paper, Stack, TextInput } from '@mantine/core'
 import { useForm } from '@mantine/form'
 import { notifications } from '@mantine/notifications'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -28,8 +28,14 @@ export function RepositorySettingsPanel({ repository }: { repository: Repository
   })
 
   return (
-    <form onSubmit={form.onSubmit((values) => rename.mutate(values.name.trim()))}>
-      <Stack maw={480}>
+    <Paper
+      component="form"
+      withBorder
+      maw={480}
+      p="md"
+      onSubmit={form.onSubmit((values) => rename.mutate(values.name.trim()))}
+    >
+      <Stack>
         {rename.isError && <Alert color="red">{errorMessage(rename.error)}</Alert>}
         <TextInput label="Repository name" maxLength={100} {...form.getInputProps('name')} />
         <Group>
@@ -38,6 +44,6 @@ export function RepositorySettingsPanel({ repository }: { repository: Repository
           </Button>
         </Group>
       </Stack>
-    </form>
+    </Paper>
   )
 }

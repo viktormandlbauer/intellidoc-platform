@@ -9,7 +9,15 @@ import { answerParts, groupSources } from '../search/citations'
 
 export function KeywordOnlyBadge() {
   return (
-    <Badge color="yellow" variant="light" leftSection={<IconAlertTriangle size={12} />}>
+    <Badge
+      color="yellow"
+      variant="light"
+      leftSection={<IconAlertTriangle size={12} />}
+      tt="none"
+      h="auto"
+      py={4}
+      styles={{ label: { whiteSpace: 'normal' } }}
+    >
       Keyword matching only; semantic search is unavailable
     </Badge>
   )
@@ -37,10 +45,10 @@ export function AnswerCard({ question, answer, streaming }: AnswerCardProps) {
   const searchQuestion = answer?.search_question ?? streaming?.start?.search_question
   const sources = answer?.sources ?? streaming?.start?.sources ?? []
   return (
-    <Card withBorder padding="md">
-      <Stack>
+    <Card bg="var(--app-subtle)" padding="sm">
+      <Stack gap="sm">
         {question !== undefined && (
-          <Text fw={600} style={{ whiteSpace: 'pre-wrap' }}>
+          <Text size="sm" fw={600} style={{ whiteSpace: 'pre-wrap' }}>
             {question}
           </Text>
         )}
@@ -56,7 +64,7 @@ export function AnswerCard({ question, answer, streaming }: AnswerCardProps) {
         {answer === undefined ? (
           <StreamingText streaming={streaming} sources={sources} />
         ) : answer.answered ? (
-          <Text style={{ whiteSpace: 'pre-wrap' }}>
+          <Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>
             <AnswerText text={answer.answer ?? ''} sources={sources} />
           </Text>
         ) : (
@@ -95,7 +103,7 @@ function StreamingText({ streaming, sources }: { streaming?: StreamingAnswer; so
     )
   }
   return (
-    <Text style={{ whiteSpace: 'pre-wrap' }} aria-live="polite" aria-busy>
+    <Text size="sm" style={{ whiteSpace: 'pre-wrap' }} aria-live="polite" aria-busy>
       <AnswerText text={streaming.text} sources={sources} />
       <Loader size={10} type="dots" ml={6} display="inline-block" />
     </Text>

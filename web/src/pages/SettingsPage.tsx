@@ -120,12 +120,12 @@ function ProviderCard({ purpose }: { purpose: Purpose }) {
                 {warning}
               </Alert>
             )}
-            <Text size="xs" c="dimmed">
-              {data.updated_by
-                ? `Last changed ${timeFormat.format(new Date(data.updated_at))}.`
-                : 'Installation default.'}
-            </Text>
-            <Group>
+            <Group justify="space-between" gap="sm">
+              <Text size="xs" c="dimmed">
+                {data.updated_by
+                  ? `Last changed ${timeFormat.format(new Date(data.updated_at))}.`
+                  : 'Installation default.'}
+              </Text>
               {external ? (
                 <Button color="green" loading={change.isPending} onClick={() => change.mutate('local')}>
                   Use the local model
@@ -146,7 +146,12 @@ function ProviderCard({ purpose }: { purpose: Purpose }) {
         )}
       </Stack>
 
-      <Modal opened={confirming} onClose={confirm.close} title={`Enable external provider for ${text.title.toLowerCase()}`}>
+      <Modal
+        opened={confirming}
+        onClose={confirm.close}
+        size="lg"
+        title={`Enable external provider for ${text.title.toLowerCase()}`}
+      >
         <Stack>
           <Text size="sm">
             From now on, {text.sent} are sent to <b>{data?.external?.host}</b> ({data?.external?.model}). Check the
@@ -158,7 +163,15 @@ function ProviderCard({ purpose }: { purpose: Purpose }) {
             <Button variant="default" onClick={confirm.close}>
               Cancel
             </Button>
-            <Button color="orange" loading={change.isPending} onClick={() => change.mutate('external')}>
+            <Button
+              color="orange"
+              loading={change.isPending}
+              onClick={() => change.mutate('external')}
+              h="auto"
+              mih="var(--button-height)"
+              py="xs"
+              styles={{ label: { whiteSpace: 'normal', lineHeight: 'var(--mantine-line-height-sm)' } }}
+            >
               {text.confirm}
             </Button>
           </Group>

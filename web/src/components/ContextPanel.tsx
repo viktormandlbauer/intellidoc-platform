@@ -13,7 +13,6 @@ import {
   Text,
   TextInput,
   Textarea,
-  Title,
   Tooltip,
 } from '@mantine/core'
 import { modals } from '@mantine/modals'
@@ -42,6 +41,7 @@ import {
 import { historyOf, type Exchange } from '../search/conversation'
 import { AnswerCard } from './AnswerCard'
 import { StatusBadge } from './StatusBadge'
+import { StepTitle } from './StepTitle'
 
 const MAX_QUESTION = 500
 
@@ -86,10 +86,11 @@ export function ContextPanel({ context, contextId, loading, onSelect }: ContextP
 
   return (
     <Stack gap="sm">
-      <Title order={4}>2 · Context</Title>
-      <Group align="flex-end" wrap="nowrap">
+      <StepTitle step={2}>Context</StepTitle>
+      <Group align="flex-end" wrap="nowrap" gap="xs">
         <Select
           flex={1}
+          miw={0}
           label="Active context"
           placeholder={contexts.data?.items.length ? 'Choose a context' : 'No contexts yet'}
           data={(contexts.data?.items ?? []).map((c) => ({
@@ -103,18 +104,25 @@ export function ContextPanel({ context, contextId, loading, onSelect }: ContextP
         />
         {context && (
           <Tooltip label="Delete this context">
-            <ActionIcon variant="subtle" color="red" size="lg" onClick={() => confirmDelete(context)}>
+            <ActionIcon
+              aria-label="Delete this context"
+              variant="subtle"
+              color="red"
+              size="lg"
+              onClick={() => confirmDelete(context)}
+            >
               <IconTrash size={18} />
             </ActionIcon>
           </Tooltip>
         )}
       </Group>
       <form onSubmit={submitNew}>
-        <Group align="flex-end" wrap="nowrap">
+        <Group align="flex-end" wrap="nowrap" gap="xs">
           <TextInput
             flex={1}
+            miw={0}
             label="New context"
-            placeholder="e.g. Framework contracts 2024"
+            placeholder="e.g. Contracts"
             value={newName}
             onChange={(event) => setNewName(event.currentTarget.value)}
             maxLength={100}
@@ -143,9 +151,9 @@ export function ContextPanel({ context, contextId, loading, onSelect }: ContextP
           {context.documents.map((document) => (
             <Group key={document.id} justify="space-between" wrap="nowrap" gap="xs">
               <Stack gap={0} style={{ minWidth: 0 }}>
-                <Anchor component={Link} to={documentViewerPath(document.id)} size="sm" truncate>
+                <Anchor component={Link} to={documentViewerPath(document.id)} size="sm">
                   <Group gap={4} wrap="nowrap">
-                    <IconFileText size={14} />
+                    <IconFileText size={14} style={{ flexShrink: 0 }} aria-hidden />
                     {document.name}
                   </Group>
                 </Anchor>
@@ -159,6 +167,7 @@ export function ContextPanel({ context, contextId, loading, onSelect }: ContextP
                   <ActionIcon
                     variant="subtle"
                     color="gray"
+                    aria-label={`Remove ${document.name} from context`}
                     onClick={() => toggle.mutate({ documentId: document.id, selected: false })}
                   >
                     <IconX size={16} />
@@ -174,10 +183,9 @@ export function ContextPanel({ context, contextId, loading, onSelect }: ContextP
                   component={Link}
                   to={documentViewerPath(passage.document_id, passage.page)}
                   size="sm"
-                  truncate
                 >
                   <Group gap={4} wrap="nowrap">
-                    <IconQuote size={14} />
+                    <IconQuote size={14} style={{ flexShrink: 0 }} aria-hidden />
                     {passage.document_name}, page {passage.page}
                   </Group>
                 </Anchor>
@@ -190,6 +198,7 @@ export function ContextPanel({ context, contextId, loading, onSelect }: ContextP
                 <ActionIcon
                   variant="subtle"
                   color="gray"
+                  aria-label={`Remove passage from ${passage.document_name}, page ${passage.page}`}
                   onClick={() => togglePassage.mutate({ passageId: passage.id, selected: false })}
                 >
                   <IconX size={16} />
@@ -338,8 +347,8 @@ export function AskPanel({ context, repositoryIds, filters, filtered, found }: A
 
   return (
     <Stack gap="sm">
-      <Group justify="space-between" wrap="nowrap">
-        <Title order={4}>3 · Ask</Title>
+      <Group justify="space-between" gap="xs">
+        <StepTitle step={3}>Ask</StepTitle>
         {(exchanges.length > 0 || pending !== null) && (
           <Button size="compact-sm" variant="subtle" leftSection={<IconRefresh size={14} />} onClick={restart}>
             New conversation
@@ -368,9 +377,9 @@ export function AskPanel({ context, repositoryIds, filters, filtered, found }: A
           {exchange.answer ? (
             <AnswerCard question={exchange.question} answer={exchange.answer} />
           ) : (
-            <Card withBorder padding="md">
+            <Card bg="var(--app-subtle)" padding="sm">
               <Stack gap="xs">
-                <Text fw={600} style={{ whiteSpace: 'pre-wrap' }}>
+                <Text size="sm" fw={600} style={{ whiteSpace: 'pre-wrap' }}>
                   {exchange.question}
                 </Text>
                 <Alert color="red">{exchange.error}</Alert>
@@ -389,6 +398,7 @@ export function AskPanel({ context, repositoryIds, filters, filtered, found }: A
       <form onSubmit={submit}>
         <Stack gap="xs">
           <Textarea
+            aria-label="Question"
             placeholder={
               exchanges.length > 0 && followUp
                 ? 'Ask a follow-up question, e.g. "And what about the notice period?"'
