@@ -144,11 +144,12 @@ uv run mypy src
 uv run lint-imports
 uv run pytest tests/unit tests/contract
 uv run pytest tests/integration      # needs the running stack
-uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements-txt | sed 's/+cpu//' | uv run pip-audit --disable-pip --no-deps --strict -r /dev/stdin
+uv export --frozen --no-dev --no-emit-project --no-hashes --format requirements-txt | sed 's/+cpu//' | uv run pip-audit --disable-pip --no-deps --strict --ignore-vuln CVE-2026-137940 -r /dev/stdin
 ```
 
 The last line checks the runtime dependencies in `uv.lock` for known vulnerabilities; the CPU builds of torch are audited as their upstream version, since PyPI does not know `+cpu`.
 It needs a POSIX shell (Git Bash on Windows).
+The ignored CVE is a temporary exception until Pillow 13.1.0; the reason is in [`dependencies.yml`](.github/workflows/dependencies.yml).
 
 The `SearchIndex` suite runs against the in-memory index and PostgreSQL; its PostgreSQL-only tests check stemming per document language and trigram matching, which the in-memory index does not imitate.
 The PostgreSQL variants of the contract tests run only if `INTELLIDOC_TEST_DATABASE_URL` is set, the RustFS variants of the `ObjectStore` suite only if `INTELLIDOC_TEST_S3_ENDPOINT_URL` is set, the RabbitMQ variants of the `JobPublisher` suite only if `INTELLIDOC_TEST_AMQP_URL` is set, the service variants of the `Embedder` suite only if `INTELLIDOC_TEST_EMBEDDING_URL` is set, and those of the `AnswerModel` suite only if `INTELLIDOC_TEST_ANSWER_MODEL_URL` is set (all five always in CI; the embedding and answer model tests in the integration job, which builds their images, so the checks job runs `-m "not embedding_service and not answer_model_service"`).

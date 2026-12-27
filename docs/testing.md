@@ -121,4 +121,5 @@ Parameterised tests count once per case.
 | No TLS, so no test that plain HTTP is refused | NFR-4 | Implement and test together with [ADR-0016](adr/0016-use-caddy-as-reverse-proxy.md) |
 | No automated browser test of the whole web client | Demo | Run the demo scenario by hand before each release |
 | No measured code coverage | – | Decide whether a target is useful |
+| CVE-2026-137940 (Pillow) is ignored in the dependency audit, because no fixed release exists | Security | Update to Pillow 13.1.0 and remove the exception from `dependencies.yml` |
 | Answer model and web images and npm packages are not scanned for vulnerabilities in CI | Security | Add them to `dependencies.yml` |
