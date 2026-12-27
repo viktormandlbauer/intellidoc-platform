@@ -16,6 +16,25 @@ Models run locally by default. An optional external answer provider requires a G
 | Repo Admin | Manage repository membership and deactivate any document in the repository. |
 | Global Admin | Manage users and repositories, appoint Repo Admins, and configure system settings. |
 
+## Quick start
+
+You need Docker with Compose and internet access for the first build, which downloads the models.
+
+```sh
+cp .env.example .env       # set the values marked "Required"
+docker compose up --build
+```
+
+Then open <http://localhost:8080> and log in with the bootstrap credentials from `.env`.
+Swagger UI is at <http://localhost:8000/docs>.
+The stack has no TLS yet, so keep it on a trusted network; see [hosting](docs/hosting.md) for sizing, backups and operation.
+
+## Project status
+
+The API, the processing pipeline, search, answers, field extraction and the web client work end to end.
+TLS, API keys and restarting failed documents are still missing, and search and answer quality has not been evaluated.
+[MVP status](docs/mvp.md#9-implementation-status) has the details.
+
 ## Search by meaning
 
 Document search embeds the extracted field values together in template order, including manual corrections.
@@ -55,21 +74,6 @@ The API checks each proposed quote against the cited passage after normalizing w
 The support judgment comes from a model and can be wrong. Review the highlighted evidence for important claims.
 Single-passage selections never expand beyond the selected passages.
 
-### Evaluate retrieval
-
-Use a JSON Lines file with one question and expected document UUID and page pairs per line.
-An empty list denotes a question the accessible corpus cannot answer.
-
-```jsonl
-{"question":"When does the contract expire?","expected":[["replace-with-document-uuid",2]]}
-{"question":"Wie hoch ist der nicht angegebene Rabatt?","expected":[]}
-```
-
-Set `INTELLIDOC_EVAL_TOKEN` to a test user's bearer token and run `uv run python scripts/evaluate_rag.py cases.jsonl`.
-Compare the same labelled cases and user permissions across runs.
-The script measures the pages actually supplied to the model, cited pages, abstention and latency.
-It cannot measure recall beyond the prompt or determine whether the answer is correct.
-
 ## Documentation
 
 | File | Content |
@@ -79,5 +83,8 @@ It cannot measure recall beyond the prompt or determine whether the answer is co
 | [Architecture](docs/architecture.md) | System context, containers, and design trade-offs |
 | [Diagrams](diagrams/use-case.md) | MVP use cases. See also the [sequences](diagrams/sequence.md), [processing status](diagrams/state.md) and [ERD](diagrams/erd.md); the component diagrams are in the [architecture](docs/architecture.md#4-level-3--components). |
 | [Architecture decisions](docs/adr/README.md) | Decisions and alternatives |
+| [Hosting](docs/hosting.md) | Installation, sizing, network, backups, and updates |
+| [Testing](docs/testing.md) | Test levels, traceability, results, and gaps |
+| [Evaluation](docs/evaluation.md) | Measuring search, answer, and extraction quality |
 | [Contributing](CONTRIBUTING.md) | Repository layout, tooling, and conventions |
 | [AI usage](docs/ai-usage.md) | Prompts, results, and team review |

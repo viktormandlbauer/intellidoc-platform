@@ -2,7 +2,7 @@
 
 This document records where AI was used in phase 1 (requirements), phase 2 (architecture and project skeleton), phase 3 (repositories, roles and documents), phase 4 (processing pipeline) and phase 5 (search and answers), with the prompts, the results and our critical assessment. Responsibility for the requirements lies with the team; AI output was treated as a proposal, not as a decision.
 
-**Tool:** Claude (Anthropic), chat interface, November 2026.
+**Tools:** Claude (Anthropic), chat interface, in November 2026; Claude Code from December 2026. Later sections name the tool they used.
 
 > Sections marked **[Team assessment]** must be completed by the team. The bullets beneath them are notes on what to check, not a finished assessment.
 
@@ -28,6 +28,11 @@ This document records where AI was used in phase 1 (requirements), phase 2 (arch
 | 16 | Phase 5b: generated answers with page-level sources | Phase 5a code, ADR-0010, sequence diagram §8, `architecture.md` §4.2, ERD, US-13, the team's model choice | ADR-0015, answer use case and endpoint, `AnswerModel` port with an OpenAI-compatible adapter, settings table, answer model service, tests, Compose, CI and doc changes | *To be completed*; see 16.5 |
 | 17 | Demo web client | ADR-0013, the API's OpenAPI specification, `domain/access.py`, the team's choice of scope, serving and UI library | `web/` (React, TypeScript, Vite, Mantine), generated API types, tests, Caddy image and Compose service, CI job, doc changes | *To be completed*; see 17.5 |
 | 18 | ADR for the reverse proxy | The team's choice of Caddy, ADR-0012, ADR-0013, NFR-4, NFR-9, A-4 | ADR-0016 (proposed), A-4 moved to the decided constraints, references in `mvp.md`, ADR-0013 and Compose | *To be completed*; see 18.4 |
+| 19 | Boolean search filter | REQ-SRCH-6 as a request in the session | Filter in domain, PostgreSQL adapter, API and web client; tests | *To be completed*; see 19 |
+| 20 | Data extraction with templates | The user's choices on templates, model and search | US-20 to US-23, ADR-0019, extraction job, field search, web client, tests | *To be completed*; see 20.1 |
+| 21 | Passages in contexts, streamed answers, follow-up questions | Review of the search and answer pipeline | US-24, ADR-0020, API and web client changes, tests | *To be completed*; see 21.1 |
+| 22 | External provider for answers and extraction | ADR-0010, the user's choice of provider | US-25, ADR-0021, two settings with web client page, tests | *To be completed*; see 22.1 |
+| 23 | Completing the documentation deliverables | List of required files, the repository, results of the CI run | `hosting.md`, `testing.md`, `evaluation.md`; corrections in the README, `mvp.md`, `architecture.md` and this file | *To be completed*; see 23.4 |
 
 ## 1. Review of the first draft
 
@@ -927,7 +932,50 @@ Extended in the same session at the user's request, because extraction on CPU is
 - Does the chosen DeepInfra model return valid structured output for our templates, and are its values better than the local model's (NFR-10)?
 - Do the answers' citations hold up with the external model (NFR-3)?
 
-## 23. Lessons learned [Team]
+## 23. Completing the documentation deliverables
+
+**Tool:** Claude Code (Anthropic, Opus 5.6), desktop app, December 2026, working directly in the repository.
+
+### 23.1 Prompt
+
+```text
+The project should have multiple deliveriables in form of markdown files:
+README.md – Projektüberblick
+docs/requirements.md – Anforderungen und User Stories
+docs/mvp.md – MVP-Scope
+docs/ai-usage.md – AI-Einsatz und Reflexion
+docs/architecture.md
+docs/hosting.md
+docs/adr/
+docs/testing.md
+docs/evaluation.md
+```
+
+### 23.2 Result (summary)
+
+- **New files:** `hosting.md`, `testing.md` and `evaluation.md`; the other deliverables already existed.
+- **Corrections:** `architecture.md` and `mvp.md` still described extraction as always local, which ADR-0021 had changed. The overview table above lacked sections 19 to 22.
+- **Additions:** quick start and project status in the README; implementation status in `mvp.md` §9. The evaluation instructions moved from the README to `evaluation.md`.
+- **Conflict found:** document search matches by meaning only on extracted field values, so paraphrases do not find documents without a template (AC-7.2).
+- **Missing entry found:** commit `6cfeb2d` (page-aware passages, reranker, citation review) has no section in this log. If AI was used for it, the team must add the prompt, result and assessment.
+- **Checks:** test results were taken from the CI run of commit `6cfeb2d`; the test suites were not run again, because only documentation changed. The backup and restore commands were not tried.
+
+### 23.3 Decisions made by the AI that need human validation
+
+| Item | AI choice | Why it needs checking |
+|---|---|---|
+| Server sizing | 16 GB as a starting point, 4 GB per further worker | Derived from component figures, not measured |
+| Interim access | Ports bound to localhost, SSH tunnel or VPN until TLS exists | Depends on how the demo is shown |
+| Backup | Stop the stack and archive all volumes | Causes downtime; the procedure is untested |
+| Evaluation rules | A third of the cases set aside, second person checks labels | Effort for the team; not required by NFR-3 |
+
+### 23.4 [Team assessment]
+
+- Do the status table in `mvp.md` §9 and the gaps in `testing.md` match our own view?
+- Is the paraphrase restriction intended, or do we change the search?
+- Which open Musts (TLS, evaluation, load tests) do we finish before the hand-in?
+
+## 24. Lessons learned [Team]
 
 - Where did AI help most (e.g. finding inconsistencies quickly, structuring)?
 - Where was it weak (e.g. no domain knowledge, invented numbers, judging the scope without knowing the team)?

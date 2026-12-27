@@ -197,7 +197,7 @@ CI runs the same checks: [`docs.yml`](.github/workflows/docs.yml) for documentat
 ## Documentation conventions
 
 - All documents are in English.
-- **Where things go:** requirements and acceptance criteria in [`requirements.md`](docs/requirements.md), scope and plan in [`mvp.md`](docs/mvp.md), the architecture overview in [`architecture.md`](docs/architecture.md), architectural decisions in `docs/adr/`.
+- **Where things go:** requirements and acceptance criteria in [`requirements.md`](docs/requirements.md), scope and plan in [`mvp.md`](docs/mvp.md), the architecture overview in [`architecture.md`](docs/architecture.md), architectural decisions in `docs/adr/`, deployment and operation in [`hosting.md`](docs/hosting.md), the test strategy in [`testing.md`](docs/testing.md), quality measurements in [`evaluation.md`](docs/evaluation.md).
   Each fact is written down in one place; other documents link to it instead of repeating it.
 - **IDs** (US, REQ, NFR, AC, C, A, Q, ADR) are stable and never reused; every referenced ID must be defined (`check_ids.py`).
 - **Architectural decisions** follow the conventions in `docs/adr/README.md`.
