@@ -40,7 +40,7 @@ x-external-provider: &external-provider
 services:
   postgres:
     # The pgvector image, so the search index of phase 4 needs no change here (ADR-0009).
-    image: pgvector/pgvector:0.8.7-pg18-trixie
+    image: pgvector/pgvector:1.0.0-pg18-trixie
     environment:
       POSTGRES_DB: intellidoc
       POSTGRES_USER: intellidoc
@@ -296,7 +296,7 @@ services:
   #   docker compose --profile test up -d postgres-test
   # INTELLIDOC_TEST_DATABASE_URL=postgresql+psycopg://intellidoc:intellidoc-test@127.0.0.1:5433/intellidoc_test
   postgres-test:
-    image: pgvector/pgvector:0.8.7-pg18-trixie
+    image: pgvector/pgvector:1.0.0-pg18-trixie
     profiles: [test]
     environment:
       POSTGRES_DB: intellidoc_test
