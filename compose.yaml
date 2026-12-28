@@ -57,7 +57,7 @@ services:
   # Object storage for the originals (ADR-0011), reached by the API over the S3 API.
   # Not published on the host; its console is not used.
   rustfs:
-    image: rustfs/rustfs:1.0.6
+    image: rustfs/rustfs:1.1.0
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?}
@@ -74,7 +74,7 @@ services:
 
   # Job queue between the API's outbox relay and the workers (ADR-0007). Not published on the host.
   rabbitmq:
-    image: rabbitmq:4.3.8-alpine
+    image: rabbitmq:4.4.2-alpine
     # A fixed host name: RabbitMQ stores its data under its node name, rabbit@<hostname>.
     hostname: rabbitmq
     environment:
@@ -316,7 +316,7 @@ services:
   #   docker compose --profile test up -d rustfs-test
   # INTELLIDOC_TEST_S3_ENDPOINT_URL=http://127.0.0.1:9002 (credentials below)
   rustfs-test:
-    image: rustfs/rustfs:1.0.6
+    image: rustfs/rustfs:1.1.0
     profiles: [test]
     environment:
       RUSTFS_ACCESS_KEY: intellidoc-test  # not a secret: test data only, reachable from localhost only
@@ -336,7 +336,7 @@ services:
   #   docker compose --profile test up -d rabbitmq-test
   # INTELLIDOC_TEST_AMQP_URL=amqp://intellidoc:intellidoc-test@127.0.0.1:5673/%2F
   rabbitmq-test:
-    image: rabbitmq:4.3.8-alpine
+    image: rabbitmq:4.4.2-alpine
     profiles: [test]
     environment:
       RABBITMQ_DEFAULT_USER: intellidoc
