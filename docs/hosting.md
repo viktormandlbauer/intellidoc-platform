@@ -118,6 +118,18 @@ Only the API and the worker need outbound HTTPS, and only while an external prov
 - The PostgreSQL, RustFS and RabbitMQ credentials are stored in their volumes on first start. Changing them later in `.env` alone breaks the connection.
 - An external provider needs both the connection in `.env` and the switch of a Global Admin. Check its data processing terms and location first.
 
+### Search and answer settings
+
+These settings control [passage retrieval and citations](architecture.md#45-passage-retrieval-and-citations).
+
+| Setting | Default | Effect |
+|---|---|---|
+| `INTELLIDOC_ANSWER_CANDIDATES` | 40 | Maximum hybrid candidates before relevance filtering |
+| `INTELLIDOC_ANSWER_MAX_PASSAGES` | 5 | Maximum passages in the prompt, including neighboring context |
+| `INTELLIDOC_RERANKER_ENABLED` | false | Set to `true` and rebuild the app image to bundle [BGE reranker v2 M3](https://huggingface.co/BAAI/bge-reranker-v2-m3). The API loads the model on first use and falls back to hybrid order when busy or unavailable. |
+| `INTELLIDOC_PASSAGE_SUMMARY` | false | Add one local model summary per PDF to the embedding context during processing. |
+| `INTELLIDOC_CITATION_REVIEW` | true | For local answers, request a second local assessment with a 20-second timeout. The UI flags negative or unconfirmed citations. |
+
 ## 7. Operation
 
 | Task | Command |
@@ -189,7 +201,23 @@ docker compose up --detach --wait
 4. Check the health endpoint, one search and one answer.
 
 To go back to an older version, restore the backup.
-Some updates need documents to be refreshed; the [README](../README.md#passage-retrieval-and-citations) describes this for migration `0011`.
+Some updates need existing documents to be refreshed, as described below.
+
+### Refreshing existing documents
+
+**Passages:** Migration `0011` preserves existing rows. They keep their old vectors and page assignments until refreshed.
+After rebuilding the stack and applying migrations, run the following command with one or more document UUIDs.
+
+```sh
+docker compose run --rm worker python -m intellidoc_platform.bootstrap.worker --refresh-passages DOCUMENT_ID
+```
+
+The worker parses the original PDF and swaps the text passages in one transaction after successful embedding.
+This changes passage IDs. The command skips inactive documents, current indexes, and documents with individually saved passages.
+With passage summaries enabled, the command also upgrades page-aware passages that lack summaries. If summary generation fails, the refresh keeps the previous passages and can be retried. The command returns a nonzero exit code for skips or failures. Extracted fields and document status are preserved.
+
+**Field vectors:** existing field vectors may include the template name and labels. Restart extraction to refresh those vectors with values alone.
+This re-runs the configured extraction model and preserves manual corrections.
 
 ## 10. Open points
 
