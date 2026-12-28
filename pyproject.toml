@@ -10,7 +10,7 @@ dependencies = [
     "boto3>=1.44.19",
     # PDF conversion with local layout models and chunking; OCR through the Tesseract CLI, so no
     # OCR package (ADR-0008). Pinned: upgrades are tested against the evaluation set.
-    "docling-slim[cli,convert-core,feat-chunking,format-pdf,models-local]==2.156.0",
+    "docling-slim[cli,convert-core,feat-chunking,format-pdf,models-local]==2.159.2",
     # The table structure model (TableFormer) needs OpenCV; the headless build has no GUI libraries.
     "docling-ibm-models[opencv-python-headless]>=4.0.2",
     "fastapi>=0.165.2",
