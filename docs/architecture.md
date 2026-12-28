@@ -201,6 +201,25 @@ C4Component
 The [sequence diagrams](../diagrams/sequence.md) show the order of calls for sign-in, authenticated requests, upload, outbox relay, processing, recovery, search, generated answers, download, document deactivation and field extraction.
 The [state diagram](../diagrams/state.md) shows how these flows change a document's processing status.
 
+### 4.4 Search by meaning
+
+Document search embeds the extracted field values together in template order, including manual corrections.
+Full-text and exact searches also cover the original PDF text, template name, and field labels.
+Documents without a field vector remain searchable by those two methods.
+Answers and the passage map use separate passage vectors enriched with document and section context.
+
+### 4.5 Passage retrieval and citations
+
+The worker splits passages at PDF page boundaries and embeds the document name, section headings and passage text together.
+Only page text is used as evidence. The viewer highlights a matching quotation or, for scans, the passage rectangles.
+Unlocatable content, including a multi-page object without usable page spans, can be omitted from the index.
+
+The API checks each proposed quote against the cited passage after normalizing whitespace.
+The support judgment comes from a model and can be wrong. Review the highlighted evidence for important claims.
+Single-passage selections never expand beyond the selected passages.
+
+The [hosting guide](hosting.md#search-and-answer-settings) lists the settings and explains how to [refresh existing documents](hosting.md#refreshing-existing-documents).
+
 ## 5. How the key requirements are met
 
 | Concern | Mechanism | Details |
