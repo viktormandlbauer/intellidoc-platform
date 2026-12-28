@@ -39,6 +39,8 @@ Details:
 * **Per-request check:** the authentication adapter loads the user by primary key and rejects with 401 if the user does not exist, is inactive, or `ver` differs from the stored `token_version`.
   `token_version` is incremented on deactivation and on password change or reset (REQ-USR-5), which invalidates all existing tokens of that user.
 * **Passwords:** Argon2id.
+* **Login without user enumeration:** every failed login (unknown username, inactive user, wrong password) returns the same 401 with the same error code and message.
+  If the username is unknown, the API still verifies the password against a fixed dummy Argon2id hash created at startup with the same parameters, so the response time does not reveal whether a username exists.
 * **API keys:** format `idk_<key-id>_<secret>` with 32 random bytes of secret; stored as key ID, SHA-256 hash of the secret, owner, optional expiry and revocation time.
   Shown in clear text only once at creation.
   A fast hash is sufficient because the secret has high entropy; comparison is constant-time.
@@ -57,6 +59,7 @@ Details:
 
 * Automated tests for AC-1.3, AC-2.2 and AC-2.3 (token and new login rejected after deactivation).
 * Automated test that a deactivated user's API key returns 401 (NFR-4).
+* Automated test that login with an unknown username, an inactive user and a wrong password return identical responses, and that the password hasher's verify is called once in each case.
 * Code review checklist item: no passwords, tokens or API keys in logs; a log-capture test asserts this for login and upload.
 
 ## Pros and Cons of the Options

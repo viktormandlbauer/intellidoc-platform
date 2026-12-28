@@ -42,3 +42,12 @@ Conventions that are easy to change (logging library, endpoint naming, linting) 
 | [0010](0010-generate-answers-locally-with-opt-in-external-provider.md) | Generate answers with a local language model and an opt-in external provider | proposed | C-5 |
 | [0011](0011-store-originals-in-rustfs.md) | Store originals in RustFS | proposed | – |
 | [0012](0012-validate-uploads-before-storing-original-and-metadata.md) | Validate uploads in a temporary file and store the original before the metadata | proposed | – |
+| [0013](0013-build-web-client-with-react-typescript-and-vite.md) | Build the web client as a React, TypeScript and Vite single-page app | proposed | – |
+| [0014](0014-use-bge-m3-as-embedding-model.md) | Use BAAI/bge-m3 as the embedding model | proposed | C-2 (provisionally) |
+| [0015](0015-use-qwen3-4b-instruct-as-local-answer-model.md) | Use Qwen3-4B-Instruct-2507 on a llama.cpp server as the local answer model | proposed | – |
+| [0016](0016-use-caddy-as-reverse-proxy.md) | Use Caddy as the reverse proxy | proposed | assumption A-4 |
+| [0017](0017-answer-questions-about-saved-contexts-through-filtered-search.md) | Answer questions about saved contexts through filtered search | proposed | – |
+| [0018](0018-lay-out-the-passage-map-with-umap-in-the-api.md) | Lay out the passage map with UMAP in the API | proposed | – |
+| [0019](0019-extract-template-fields-with-the-local-model-after-indexing.md) | Extract template fields with the local model after indexing | proposed | – |
+| [0020](0020-stream-answers-and-rewrite-follow-up-questions.md) | Stream answers and rewrite follow-up questions | proposed | – |
+| [0021](0021-allow-the-external-provider-for-extraction-with-a-separate-switch.md) | Allow the external provider for extraction with a separate switch | proposed | – |

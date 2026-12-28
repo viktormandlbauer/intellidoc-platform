@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Passage map</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --ink: #191919;
+    --ink-2: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --s1: #257de0;
+    --s2: #f47230;
+    --s3: #00b894;
+    --other: #9c9c9c;
+    --wash: rgba(37, 125, 224, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --ink: #efefef;
+      --ink-2: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --s1: #338ced;
+      --s2: #e76624;
+      --s3: #00a888;
+      --other: #666666;
+      --wash: rgba(51, 140, 237, 0.14);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --s1: #338ced;
+    --s2: #e76624;
+    --s3: #00a888;
+    --other: #666666;
+    --wash: rgba(51, 140, 237, 0.14);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--ink-2); margin: 0 0 16px; max-width: 80ch; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .controls .label { color: var(--ink-2); margin-right: 4px; }
+  .chip {
+    font: inherit; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 999px; padding: 5px 12px; cursor: pointer;
+  }
+  .chip:hover { background: var(--wash); }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; }
+  @media (max-width: 960px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 8px; color: var(--ink-2); font-size: 13px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend .q { width: 10px; height: 10px; border-radius: 0; transform: rotate(45deg) scale(0.85); background: var(--ink); }
+  #chart { width: 100%; height: 620px; display: block; touch-action: none; }
+  @media (max-width: 600px) { #chart { height: 440px; } }
+  .q-label { font-size: 12px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+  .tooltip {
+    position: fixed; pointer-events: none; z-index: 10; max-width: 340px;
+    background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    font-size: 12px; display: none;
+  }
+  .tooltip b { display: block; font-size: 13px; }
+  .tooltip .meta { color: var(--ink-2); margin-bottom: 4px; }
+  .tooltip .sim { font-variant-numeric: tabular-nums; margin-top: 4px; font-weight: 600; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  .hint { color: var(--ink-2); font-size: 13px; margin: 0 0 12px; }
+  ol.nearest { list-style: none; margin: 0; padding: 0; }
+  ol.nearest li { padding: 8px 6px; border-radius: 8px; cursor: default; border-top: 1px solid var(--grid); }
+  ol.nearest li:first-child { border-top: none; }
+  ol.nearest li:hover, ol.nearest li.active { background: var(--wash); }
+  .row1 { display: flex; justify-content: space-between; gap: 8px; }
+  .doc { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .val { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .meta2 { color: var(--ink-2); font-size: 12px; }
+  .bar { position: relative; height: 6px; background: var(--grid); border-radius: 3px; margin: 6px 0 2px; }
+  .bar > span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
+  .bar > span.used { background: var(--ink); }
+  .bar > em { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--ink-2); }
+  .verdict { font-size: 12px; color: var(--ink-2); }
+  .scale { display: flex; justify-content: space-between; color: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+  details { margin-top: 16px; }
+  summary { cursor: pointer; color: var(--ink-2); }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 8px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--grid); }
+  th { color: var(--ink-2); font-weight: 600; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; }
+  .note { color: var(--ink-2); font-size: 12px; margin-top: 12px; max-width: 90ch; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Passage map</h1>
+  <p class="sub" id="sub"></p>
+  <div class="controls" id="controls"><span class="label">Question</span></div>
+  <div class="controls" id="repos"><span class="label">Highlight repository</span></div>
+  <div class="layout">
+    <div class="card">
+      <div class="legend" id="legend"></div>
+      <svg id="chart" role="img" aria-label="Map of passage embeddings projected to two dimensions"></svg>
+    </div>
+    <aside class="card" id="side"></aside>
+  </div>
+  <details>
+    <summary>All passages as a table</summary>
+    <table id="table"><thead><tr><th>Document</th><th>Repository</th><th>Page</th><th>Language</th><th>x</th><th>y</th></tr></thead><tbody></tbody></table>
+  </details>
+  <p class="note">
+    Positions come from UMAP with the cosine metric: passages that are close in meaning end up close
+    together, but distances between clusters and line lengths are not to scale. Similarities are
+    cosine similarities of the full vectors. Search uses a passage for meaning matches from the
+    search threshold on; an answer only uses passages from the answer threshold on (or exact matches,
+    which this map does not show).
+  </p>
+</main>
+<div class="tooltip" id="tooltip"></div>
+<script>
+const DATA = __DATA__;
+
+const LANGS = [
+  { key: 'English', color: 'var(--s1)' },
+  { key: 'German', color: 'var(--s2)' },
+  { key: 'German (OCR scan)', color: 'var(--s3)' },
+  { key: 'Other', color: 'var(--other)' },
+];
+const colorOf = Object.fromEntries(LANGS.map((l) => [l.key, l.color]));
+const svgNS = 'http://www.w3.org/2000/svg';
+const svg = document.getElementById('chart');
+const tooltip = document.getElementById('tooltip');
+const side = document.getElementById('side');
+let current = null;   // index of the chosen question, or null
+let repo = null;      // highlighted repository, or null
+let hovered = null;   // index of the passage highlighted from the list
+let layout = null;    // projected screen positions of the last render
+
+const fmt = (v) => v.toFixed(2);
+const sim = (v) => v.toFixed(3);  // three places, so 0.549 never reads as the 0.55 threshold
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// Header and legend
+document.getElementById('sub').textContent =
+  `${DATA.points.length} passages from ${DATA.documents} documents, embedded with ${DATA.model} ` +
+  `(${DATA.dimensions} dimensions) and projected to two dimensions. Each dot is one passage; ` +
+  `nearby dots say similar things.`;
+const counts = {};
+for (const p of DATA.points) counts[p.lang] = (counts[p.lang] || 0) + 1;
+document.getElementById('legend').innerHTML =
+  LANGS.filter((l) => counts[l.key]).map((l) =>
+    `<span><i style="background:${l.color}"></i>${l.key} (${counts[l.key]})</span>`).join('') +
+  '<span><i class="q"></i>Question</span>';
+
+// Chip rows: each row selects one value (or none) and re-renders.
+function chipRow(containerId, options, onPick) {
+  const container = document.getElementById(containerId);
+  const buttons = options.map(({ label, value }, index) => {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = label;
+    b.setAttribute('aria-pressed', String(index === 0));
+    b.onclick = () => {
+      buttons.forEach((other) => other.setAttribute('aria-pressed', String(other === b)));
+      onPick(value);
+      hovered = null;
+      render();
+    };
+    container.appendChild(b);
+    return b;
+  });
+}
+chipRow('controls', [{ label: 'None', value: null }, ...DATA.questions.map((q, i) => ({ label: q.text, value: i }))],
+  (value) => { current = value; });
+const repos = [...new Set(DATA.points.map((p) => p.repo))].sort((a, b) => a.localeCompare(b));
+chipRow('repos', [{ label: 'All', value: null }, ...repos.map((r) => ({ label: r, value: r }))],
+  (value) => { repo = value; });
+
+// Table view
+document.querySelector('#table tbody').innerHTML = DATA.points.map((p) =>
+  `<tr><td>${esc(p.doc)}</td><td>${esc(p.repo)}</td><td class="num">${p.page}</td><td>${p.lang}</td>` +
+  `<td class="num">${p.x.toFixed(2)}</td><td class="num">${p.y.toFixed(2)}</td></tr>`).join('');
+
+function el(name, attrs, parent) {
+  const node = document.createElementNS(svgNS, name);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function render() {
+  const width = svg.clientWidth;
+  const height = svg.clientHeight;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.replaceChildren();
+
+  const all = DATA.points.concat(DATA.questions);
+  const xs = all.map((p) => p.x), ys = all.map((p) => p.y);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const pad = 28;
+  const scale = Math.min((width - 2 * pad) / (x1 - x0), (height - 2 * pad) / (y1 - y0));
+  const ox = (width - scale * (x1 - x0)) / 2, oy = (height - scale * (y1 - y0)) / 2;
+  const sx = (x) => ox + (x - x0) * scale;
+  const sy = (y) => height - (oy + (y - y0) * scale);
+  layout = DATA.points.map((p) => [sx(p.x), sy(p.y)]);
+
+  const question = current === null ? null : DATA.questions[current];
+  const near = new Map(question ? question.nearest.map((n, rank) => [n.i, { rank, s: n.s }]) : []);
+
+  // Lines from the question to its nearest passages, under the dots.
+  if (question) {
+    const qx = sx(question.x), qy = sy(question.y);
+    for (const n of question.nearest) {
+      const used = n.s >= DATA.thresholds.answer;
+      el('line', {
+        x1: qx, y1: qy, x2: layout[n.i][0], y2: layout[n.i][1],
+        stroke: 'var(--ink)', 'stroke-width': used ? 1.5 : 1,
+        'stroke-opacity': used ? 0.7 : 0.3, 'stroke-dasharray': used ? '' : '3 3',
+      }, svg);
+    }
+  }
+
+  // Dots: dimmed when a question is chosen and they are not among its nearest.
+  const order = DATA.points.map((_, i) => i).sort((a, b) => (near.has(a) ? 1 : 0) - (near.has(b) ? 1 : 0));
+  for (const i of order) {
+    const p = DATA.points[i];
+    const isNear = near.has(i);
+    el('circle', {
+      cx: layout[i][0], cy: layout[i][1], r: isNear || hovered === i ? 6 : 4,
+      fill: colorOf[p.lang] || 'var(--other)',
+      stroke: hovered === i ? 'var(--ink)' : 'var(--surface)', 'stroke-width': 2,
+      // Shown in full: the highlighted repository and the question's neighbours; the rest dims.
+      opacity: isNear || (repo === null ? !question : p.repo === repo) ? 1 : 0.18,
+    }, svg);
+  }
+
+  // The question itself: a diamond in ink with a surface ring, and its text.
+  if (question) {
+    const qx = sx(question.x), qy = sy(question.y);
+    el('rect', { x: qx - 6, y: qy - 6, width: 12, height: 12, transform: `rotate(45 ${qx} ${qy})`, fill: 'var(--ink)', stroke: 'var(--surface)', 'stroke-width': 2 }, svg);
+    const text = question.text.length > 48 ? question.text.slice(0, 47) + '…' : question.text;
+    const right = qx < width * 0.6;
+    const t = el('text', { x: qx + (right ? 12 : -12), y: qy + 4, 'text-anchor': right ? 'start' : 'end', class: 'q-label' }, svg);
+    t.textContent = text;
+  }
+
+  renderSide(question);
+}
+
+function renderSide(question) {
+  const { search, answer } = DATA.thresholds;
+  if (!question) {
+    side.innerHTML = `<h2>Nearest passages</h2><p class="hint">Choose a question above to see where it lands in the map and which passages are closest to it in meaning.</p>
+      <p class="hint">Colours show the language of the passage. The model maps both languages into one space, so a German question also finds English passages. In the map, some groups mix both languages; others still split by language.</p>
+      <p class="hint">These synthetic documents all follow one template, so passages group by section (purpose, operative details, search terms, appendix) more than by repository. Highlight a repository to see its passages spread across those groups.</p>`;
+    return;
+  }
+  const pct = (v) => `${Math.max(0, Math.min(1, v)) * 100}%`;
+  side.innerHTML = `<h2>Nearest passages</h2>
+    <p class="hint">Cosine similarity to “${esc(question.text)}”. Ticks mark the search threshold (${fmt(search)}) and the answer threshold (${fmt(answer)}).</p>
+    <div class="scale"><span>0</span><span>0.5</span><span>1</span></div>
+    <ol class="nearest">${question.nearest.map((n, rank) => {
+      const p = DATA.points[n.i];
+      const verdict = n.s >= answer ? 'Can be used for an answer'
+        : n.s >= search ? 'Found by meaning search, too weak for an answer'
+        : 'Below the search threshold';
+      return `<li data-i="${n.i}">
+        <div class="row1"><span class="doc">${rank + 1}. ${esc(p.doc)}</span><span class="val">${sim(n.s)}</span></div>
+        <div class="meta2">${esc(p.repo)} · page ${p.page} · ${p.lang}</div>
+        <div class="bar"><span class="${n.s >= answer ? 'used' : ''}" style="width:${pct(n.s)}"></span><em style="left:${pct(search)}"></em><em style="left:${pct(answer)}"></em></div>
+        <div class="verdict">${verdict}</div>
+      </li>`;
+    }).join('')}</ol>`;
+  side.querySelectorAll('li').forEach((li) => {
+    li.onmouseenter = () => { hovered = Number(li.dataset.i); render(); };
+    li.onmouseleave = () => { hovered = null; render(); };
+  });
+}
+
+// Hover: the nearest dot within 14 px, so small dots are easy to hit.
+svg.addEventListener('pointermove', (event) => {
+  if (!layout) return;
+  const box = svg.getBoundingClientRect();
+  const mx = event.clientX - box.left, my = event.clientY - box.top;
+  let best = -1, bestD = 14 * 14;
+  layout.forEach(([x, y], i) => { const d = (x - mx) ** 2 + (y - my) ** 2; if (d < bestD) { bestD = d; best = i; } });
+  if (best < 0) { tooltip.style.display = 'none'; return; }
+  const p = DATA.points[best];
+  const q = current === null ? null : DATA.questions[current];
+  const hit = q && q.nearest.find((n) => n.i === best);
+  tooltip.innerHTML = `<b>${esc(p.doc)}</b><div class="meta">${esc(p.repo)} · page ${p.page} · ${p.lang}</div>${esc(p.text)}` +
+    (hit ? `<div class="sim">Similarity ${sim(hit.s)}</div>` : '');
+  tooltip.style.display = 'block';
+  const tx = Math.min(event.clientX + 14, window.innerWidth - tooltip.offsetWidth - 8);
+  const ty = Math.min(event.clientY + 14, window.innerHeight - tooltip.offsetHeight - 8);
+  tooltip.style.left = `${tx}px`;
+  tooltip.style.top = `${ty}px`;
+});
+svg.addEventListener('pointerleave', () => { tooltip.style.display = 'none'; });
+
+new ResizeObserver(() => render()).observe(svg);
+render();
+</script>
+</body>
+</html>

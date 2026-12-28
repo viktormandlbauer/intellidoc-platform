@@ -39,7 +39,7 @@ The MVP passes when the demo runs on a fresh installation and all Must acceptanc
 | Answers | Generated answers to questions with page-level source references, from permitted passages only | REQ-ANS-1…4 (US-13) |
 | Quality | Performance, processing time, search quality, security, OpenAPI, answer time | NFR-1…4, NFR-8, NFR-9 |
 
-Swagger UI serves as the demo client for the HTTP API.
+The web client ([ADR-0013](adr/0013-build-web-client-with-react-typescript-and-vite.md)) serves as the demo client for every role; Swagger UI documents and exercises the HTTP API.
 
 ## 4. Planned after the Musts (Should)
 
@@ -52,13 +52,19 @@ Swagger UI serves as the demo client for the HTTP API.
 | German and English, incl. cross-language search | REQ-SRCH-5 |
 | Worker restart robustness | NFR-7 |
 | External answer provider, enabled system-wide by a Global Admin | REQ-ANS-5 (US-16) |
+| External provider for field extraction, enabled separately by a Global Admin | REQ-EXT-10 (US-25) |
+| Search filters (name, uploader, upload time, documents, kind of match) and facets | REQ-SRCH-7…9 (US-17) |
+| Saved contexts and questions about a context | REQ-CTX-1…4 (US-18) |
+| Passage map with a question placed in it | REQ-MAP-1…3 (US-19) |
+| Extraction templates (global and per repository), extraction of template fields with the local model, manual correction | REQ-EXT-1…9 (US-20…22), NFR-10 |
+| Search by extracted fields: field conditions, field facets, order by field, values in matching and hits | REQ-SRCH-10…13 (US-23) |
 
 ## 5. Excluded
 
 | Feature | Reason |
 |---|---|
 | PDF/A archive version and veraPDF validation | No user value for the core use case; large extra pipeline. Originals are retained, so it can be added later. |
-| Automatic classification, labels, label filter and facets | Needs a taxonomy and its management first; not required for finding documents. |
+| Automatic classification, labels, label filter and facets | Needs a taxonomy and its management first; not required for finding documents. Extraction templates (US-20…23) are chosen explicitly at upload or by the repository's default, not by classification. |
 | Reviewer role and review workflow | Depends on classification. Its removal also allows simple hierarchical roles. |
 | OIDC / single sign-on | Local login suffices for the MVP; authentication is kept behind one interface so it can be added. |
 | Replacing a document's content while keeping its ID | Covered by upload + deactivate; replacing content complicates idempotency and permission semantics. |
@@ -67,23 +73,22 @@ Swagger UI serves as the demo client for the HTTP API.
 | Hard delete / purge of inactive data | Needed eventually (GDPR erasure), not for the MVP. |
 | Reactivation of users, repositories or documents | Not needed for the MVP. |
 | Audit log | Desirable for a document system; deferred. Application logs record security-relevant errors only. |
-| Graphical user interface | Swagger UI covers the demo. |
 
 ## 6. Dependencies and costs
 
 | Dependency | Purpose | Cost | Risk / mitigation |
 |---|---|---|---|
 | Docling (MIT) | Extraction, OCR, chunking | Free, local; CPU time | OCR can be slow. The worker enforces a processing timeout (REQ-ING-3). |
-| Open multilingual embedding model | Semantic search; served by a shared embedding service ([ADR-0001](adr/0001-use-api-worker-pool-and-postgresql-search.md)) | Free, local; RAM depends on the model | Quality unknown → chosen by evaluation set (NFR-3) |
+| Embedding model BAAI/bge-m3 (MIT), served by text-embeddings-inference (Apache-2.0) | Semantic search; one shared embedding service ([ADR-0001](adr/0001-use-api-worker-pool-and-postgresql-search.md), [ADR-0014](adr/0014-use-bge-m3-as-embedding-model.md)) | Free, local; about 2 to 3 GB RAM and CPU time per chunk | Chosen before the evaluation set exists → confirmed or replaced by the NFR-3 evaluation (C-2) |
 | PostgreSQL with pgvector (local) | Metadata, users, roles, status, outbox, and the keyword + vector index | Free, self-hosted; one container for metadata and index | Lexical ranking weaker than BM25 → exact-term guarantee (REQ-SRCH-4) checked by the evaluation set. See [ADR-0009](adr/0009-use-postgresql-with-pgvector-as-search-index.md) for ranking fallbacks |
 | RabbitMQ | Job queue between API and workers ([ADR-0007](adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md)) | Free, self-hosted; one extra container | Extra container to operate |
-| Open language model (local) | Answer generation (US-13), default | Free, local; RAM depends on model size | Inference competes with OCR and embedding for resources. Compare models against the evaluation set and NFR-9. |
-| External LLM provider (optional, [ADR-0010](adr/0010-generate-answers-locally-with-opt-in-external-provider.md)) | Answer generation (US-13), opt-in alternative via the same interface | Pay per token; no local RAM | Opt-in sends the question and selected passages to the provider. Provider selection, contract tests and outage behaviour are in ADR-0010. |
+| Open language model (local), Qwen3-4B-Instruct-2507 on llama.cpp ([ADR-0015](adr/0015-use-qwen3-4b-instruct-as-local-answer-model.md)) | Answer generation (US-13), default; field extraction (US-21, [ADR-0019](adr/0019-extract-template-fields-with-the-local-model-after-indexing.md)), default | Free, local; RAM depends on model size | Inference competes with OCR and embedding for resources, and extraction competes with answers for the model's slots. Compare models against the evaluation sets, NFR-9 and NFR-10. |
+| External LLM provider (optional, [ADR-0010](adr/0010-generate-answers-locally-with-opt-in-external-provider.md)) | Answer generation (US-13) and field extraction (US-21, [ADR-0021](adr/0021-allow-the-external-provider-for-extraction-with-a-separate-switch.md)), each a separate opt-in | Pay per token; no local RAM | Opt-in for answers sends the question and selected passages to the provider; opt-in for extraction sends the first pages of every document with a template. Provider selection, contract tests and outage behaviour are in ADR-0010. |
 | Object storage (RustFS, S3-compatible, local) | Originals | Free, self-hosted (Apache-2.0) | Basic S3 operations and contract tests allow a replacement store ([ADR-0011](adr/0011-store-originals-in-rustfs.md)). |
-| Reverse proxy | TLS termination (NFR-4) | Free | – |
+| Reverse proxy, Caddy (Apache-2.0, [ADR-0016](adr/0016-use-caddy-as-reverse-proxy.md)) | TLS termination (NFR-4), upload size limit | Free, self-hosted; one extra container | Certificates from the operator, or from Caddy's internal certificate authority for local use and the demo, which needs a persistent volume |
 | Docker / Compose | Deployment | Free | – |
 
-The default deployment uses local services. Budget for hosting and for provider fees if external answers are enabled.
+The default deployment uses local services. Budget for [hosting](hosting.md) and for provider fees if an external provider is enabled.
 
 ## 7. Rough plan
 
@@ -102,3 +107,26 @@ Build the evaluation set and corpus in phase 2 so they are ready for search and 
 
 - **Q-1** Which language dominates the target documents? If German only, REQ-SRCH-5 may drop to Could.
 - **Q-3** Source of the test corpus and evaluation set (public documents vs. anonymised real ones).
+
+## 9. Implementation status
+
+As of 27 December 2026, commit `6cfeb2d`.
+"Implemented" means that the function exists and its automated tests pass; see [testing](testing.md).
+
+| Area | Status |
+|---|---|
+| Users, repositories, roles, documents (US-1 to US-6, US-9) | Implemented |
+| Processing pipeline (REQ-ING-1 to REQ-ING-4, NFR-7) | Implemented |
+| Permission-safe search and answers (US-7, US-8, US-13) | Implemented; paraphrase search needs an extraction template, which conflicts with AC-7.2 ([evaluation](evaluation.md#known-risk-paraphrases-in-document-search)) |
+| Search filters, contexts, passage map, follow-ups (US-17 to US-19, US-24) | Implemented |
+| Templates, extraction and field search (US-20 to US-23) | Implemented; quality not measured (NFR-10) |
+| External provider for answers and extraction (US-16, US-25) | Implemented |
+| Web client | Implemented |
+| TLS and refused plain HTTP (NFR-4) | **Open** (Must) |
+| Quality and performance targets (NFR-1, NFR-2, NFR-3, NFR-9) | **Open** (Must), not measured |
+| List and retry failed documents (US-10) | Open |
+| Deactivate repositories (US-11) | Open |
+| API keys (US-12) | Open |
+| Password change and reset (REQ-USR-5) | Open |
+
+The MVP goal in [section 1](#1-mvp-goal) is therefore not reached yet.

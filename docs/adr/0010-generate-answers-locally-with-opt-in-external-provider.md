@@ -140,5 +140,6 @@ Rules:
 ## More Information
 
 * Replaces constraint C-5 in [`architecture.md`](../architecture.md).
+* The local model and server are chosen provisionally in [ADR-0015](0015-use-qwen3-4b-instruct-as-local-answer-model.md).
 * Before enabling an external provider, the Global Admin checks the provider's data processing agreement, data retention and whether inputs are used for training.
 * Scaleway's tutorial "Implementing Retrieval-Augmented Generation (RAG) with LangChain and Scaleway Generative APIs" uses the same chat completions call (`ChatOpenAI` with Scaleway's base URL); its ingestion part (remote embeddings, managed database, no access control) is not adopted.

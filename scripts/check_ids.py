@@ -60,7 +60,10 @@ def lines_of(path: Path) -> list[str]:
 
 
 def collect_definitions() -> tuple[dict[str, list[tuple[Path, int]]], set[str], set[str]]:
-    """Return all defined IDs with their locations, plus the story IDs of the overview and of the story sections."""
+    """Return all defined IDs with their locations.
+
+    Also returns the story IDs of the overview and of the story sections.
+    """
     definitions: dict[str, list[tuple[Path, int]]] = defaultdict(list)
     overview: set[str] = set()
     specified: set[str] = set()
@@ -103,7 +106,11 @@ def check_unique(definitions: dict[str, list[tuple[Path, int]]]) -> None:
 
 def check_overview(overview: set[str], specified: set[str]) -> None:
     for story in sorted(specified - overview):
-        error(REQUIREMENTS, 1, f"{story} is specified but missing from the story overview (section 3.1)")
+        error(
+            REQUIREMENTS,
+            1,
+            f"{story} is specified but missing from the story overview (section 3.1)",
+        )
     for story in sorted(overview - specified):
         error(REQUIREMENTS, 1, f"{story} is listed in the story overview but not specified")
 
@@ -120,7 +127,9 @@ def markdown_files() -> list[Path]:
 
 
 def check_references(defined: set[str]) -> None:
-    stories_with_acs = {id_.split(".")[0].replace("AC-", "US-") for id_ in defined if id_.startswith("AC-")}
+    stories_with_acs = {
+        id_.split(".")[0].replace("AC-", "US-") for id_ in defined if id_.startswith("AC-")
+    }
 
     for path in markdown_files():
         relative = path.relative_to(ROOT).as_posix()
@@ -135,7 +144,11 @@ def check_references(defined: set[str]) -> None:
                 if id_.endswith(".x"):
                     story = id_[:-2].replace("AC-", "US-")
                     if story not in stories_with_acs:
-                        error(path, number, f"{id_} refers to {story}, which has no acceptance criteria")
+                        error(
+                            path,
+                            number,
+                            f"{id_} refers to {story}, which has no acceptance criteria",
+                        )
                 elif id_ not in defined:
                     error(path, number, f"{id_} is referenced but not defined")
 

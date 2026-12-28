@@ -117,6 +117,7 @@ Main ports: `MetadataRepository`, `SearchIndex`, `ObjectStore`, `JobPublisher`, 
 ## More Information
 
 * Libraries such as SQLAlchemy, Alembic, Pydantic and the dependency manager are conventions in [`CONTRIBUTING.md`](../../CONTRIBUTING.md), not separate ADRs.
+* In the code, `MetadataRepository` is the `UnitOfWork` port, one transaction with one repository per aggregate (e.g. `UserRepository`); login issues tokens through a `TokenIssuer` port next to `Authenticator`.
 * The distribution is named `intellidoc-platform` after the repository; Python import names cannot contain hyphens, so the package is `intellidoc_platform`.
 * The search scope type that enforces the permission filter is defined in [ADR-0005](0005-filter-search-by-repository-at-query-time.md).
 * Replaces assumption A-1 in [`architecture.md`](../architecture.md).

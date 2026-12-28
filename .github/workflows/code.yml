@@ -1,0 +1,150 @@
+# Checks the code: linting, formatting, types, the dependency rule and the tests (CONTRIBUTING.md).
+name: Code
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint, type-check, unit and contract tests
+    runs-on: ubuntu-latest
+    # Database for the PostgreSQL contract tests; test data only.
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_DB: intellidoc_test
+          POSTGRES_USER: intellidoc
+          POSTGRES_PASSWORD: intellidoc-test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U intellidoc -d intellidoc_test"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+      # RustFS for the S3 ObjectStore contract tests (ADR-0011); test data only.
+      rustfs:
+        image: rustfs/rustfs:1.0.6
+        env:
+          RUSTFS_ACCESS_KEY: intellidoc-test
+          RUSTFS_SECRET_KEY: intellidoc-test-secret
+          RUSTFS_OBS_LOG_DIRECTORY: ""
+        ports:
+          - 9002:9000
+        options: >-
+          --health-cmd "curl -fsS http://localhost:9000/health/ready"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+      # RabbitMQ for the JobPublisher contract tests (ADR-0007); test data only.
+      rabbitmq:
+        image: rabbitmq:4.3.8-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: intellidoc
+          RABBITMQ_DEFAULT_PASS: intellidoc-test
+        ports:
+          - 5673:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 2s --health-timeout 10s --health-retries 30
+    env:
+      INTELLIDOC_TEST_DATABASE_URL: postgresql+psycopg://intellidoc:intellidoc-test@127.0.0.1:5433/intellidoc_test
+      INTELLIDOC_TEST_AMQP_URL: amqp://intellidoc:intellidoc-test@127.0.0.1:5673/%2F
+      INTELLIDOC_TEST_S3_ENDPOINT_URL: http://127.0.0.1:9002
+      INTELLIDOC_TEST_S3_ACCESS_KEY_ID: intellidoc-test
+      INTELLIDOC_TEST_S3_SECRET_ACCESS_KEY: intellidoc-test-secret
+    steps:
+      - uses: actions/checkout@v7
+      # Third-party action pinned to a commit (CodeQL); bump the hash and the comment together.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+      - run: uv run lint-imports
+      # The Embedder and AnswerModel suites' service variants run in the integration job, which
+      # builds their images.
+      - run: uv run pytest tests/unit tests/contract -m "not embedding_service and not answer_model_service"
+      # The web client's committed copy of the OpenAPI specification must match the API (ADR-0013).
+      - name: Check that web/openapi.json matches the API
+        run: |
+          uv run python scripts/export_openapi.py web/openapi.json
+          git diff --exit-code -- web/openapi.json
+
+  web:
+    name: Web client
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      # The TypeScript types must be generated from the committed specification.
+      - name: Check that the API types match web/openapi.json
+        run: |
+          npm run generate:api
+          git diff --exit-code -- src/api/schema.d.ts
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  integration:
+    name: Integration tests against the compose stack
+    runs-on: ubuntu-latest
+    # Building the images (torch, Docling models, the 2.3 GB embedding model) and OCR on the
+    # runner take a while; the model download is not cached.
+    timeout-minutes: 60
+    env:
+      # The answer model service with a small model (.github/compose.ci.yaml), also for the
+      # docker compose commands of the integration tests.
+      COMPOSE_FILE: compose.yaml:.github/compose.ci.yaml
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Write a throwaway .env with random secrets
+        run: |
+          cp .env.example .env
+          sed -i \
+            -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" \
+            -e "s/^INTELLIDOC_JWT_SECRET=.*/INTELLIDOC_JWT_SECRET=$(openssl rand -hex 32)/" \
+            -e "s/^RUSTFS_ACCESS_KEY=.*/RUSTFS_ACCESS_KEY=ci-$(openssl rand -hex 8)/" \
+            -e "s/^RUSTFS_SECRET_KEY=.*/RUSTFS_SECRET_KEY=$(openssl rand -hex 16)/" \
+            -e "s/^RABBITMQ_PASSWORD=.*/RABBITMQ_PASSWORD=$(openssl rand -hex 16)/" \
+            -e "s/^INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME=.*/INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME=ci-admin/" \
+            -e "s/^INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD=.*/INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD=$(openssl rand -hex 16)/" \
+            .env
+          # Short leases, so the worker kill test (NFR-7) finishes within minutes.
+          sed -i \
+            -e "s/^INTELLIDOC_PROCESSING_TIMEOUT_SECONDS=.*/INTELLIDOC_PROCESSING_TIMEOUT_SECONDS=240/" \
+            -e "s/^INTELLIDOC_LEASE_MARGIN_SECONDS=.*/INTELLIDOC_LEASE_MARGIN_SECONDS=10/" \
+            -e "s/^INTELLIDOC_RECOVERY_SWEEP_SECONDS=.*/INTELLIDOC_RECOVERY_SWEEP_SECONDS=10/" \
+            .env
+      - run: docker compose up --build --detach --wait
+      # A second embedding and answer model service from the images just built, published for
+      # the contract tests.
+      - run: docker compose --profile test up --detach --wait embedding-test answer-model-test
+      - run: uv run pytest -m "embedding_service or answer_model_service" tests/contract
+        env:
+          INTELLIDOC_TEST_EMBEDDING_URL: http://127.0.0.1:8081
+          INTELLIDOC_TEST_ANSWER_MODEL_URL: http://127.0.0.1:8082/v1
+      - run: uv run pytest tests/integration
+      - name: Show service logs
+        if: failure()
+        run: docker compose logs
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes

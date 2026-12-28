@@ -1,0 +1,357 @@
+# Services of architecture.md §3. Configuration comes from .env (copy .env.example).
+# ${VAR:?} marks variables that must be set in .env; Compose stops with an error otherwise.
+#
+# PostgreSQL, RustFS, RabbitMQ, the one-shot migration job, the API (with the outbox relay,
+# search and answers), the processing worker, the embedding service and the answer model service.
+# Planned in later phases (mvp.md §7), not defined yet:
+#   TLS on the web service, which becomes the Caddy reverse proxy (ADR-0016)  phase 6
+
+name: intellidoc
+
+x-app: &app
+  image: intellidoc-platform:local
+  build:
+    context: .
+    dockerfile: docker/app.Dockerfile
+    args:
+      WITH_RERANKER: ${INTELLIDOC_RERANKER_ENABLED:-false}
+
+# S3 connection of the API, the worker and the migration job to RustFS (ADR-0011).
+x-object-store: &object-store
+  INTELLIDOC_S3_ENDPOINT_URL: http://rustfs:9000
+  INTELLIDOC_S3_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?}
+  INTELLIDOC_S3_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?}
+  INTELLIDOC_S3_BUCKET: ${INTELLIDOC_S3_BUCKET:-intellidoc}
+
+# RabbitMQ connection of the API (outbox relay) and the worker (ADR-0007). Both declare the
+# queues, so both need the same delivery limit.
+x-queue: &queue
+  INTELLIDOC_RABBITMQ_URL: amqp://intellidoc:${RABBITMQ_PASSWORD}@rabbitmq:5672/%2F
+  INTELLIDOC_QUEUE_DELIVERY_LIMIT: ${INTELLIDOC_QUEUE_DELIVERY_LIMIT:-5}
+
+# The external provider's connection, for answers (API) and extraction (worker); used only while
+# a Global Admin has enabled it for that purpose (ADR-0010, ADR-0021).
+x-external-provider: &external-provider
+  INTELLIDOC_EXTERNAL_ANSWER_URL: ${INTELLIDOC_EXTERNAL_ANSWER_URL-}
+  INTELLIDOC_EXTERNAL_ANSWER_MODEL: ${INTELLIDOC_EXTERNAL_ANSWER_MODEL-}
+  INTELLIDOC_EXTERNAL_ANSWER_API_KEY: ${INTELLIDOC_EXTERNAL_ANSWER_API_KEY-}
+  INTELLIDOC_EXTERNAL_EXTRACTION_MODEL: ${INTELLIDOC_EXTERNAL_EXTRACTION_MODEL-}
+
+services:
+  postgres:
+    # The pgvector image, so the search index of phase 4 needs no change here (ADR-0009).
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    environment:
+      POSTGRES_DB: intellidoc
+      POSTGRES_USER: intellidoc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U intellidoc -d intellidoc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Object storage for the originals (ADR-0011), reached by the API over the S3 API.
+  # Not published on the host; its console is not used.
+  rustfs:
+    image: rustfs/rustfs:1.0.6
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?}
+      # Empty: logs go to stdout (docker compose logs) instead of a file in the container.
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Job queue between the API's outbox relay and the workers (ADR-0007). Not published on the host.
+  rabbitmq:
+    image: rabbitmq:4.3.8-alpine
+    # A fixed host name: RabbitMQ stores its data under its node name, rabbit@<hostname>.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: intellidoc
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+      # The consumer timeout must exceed the processing timeout (ADR-0007), in milliseconds.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -rabbit consumer_timeout ${RABBITMQ_CONSUMER_TIMEOUT_MS:-3600000}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  # Applies the migrations, creates the bucket and bootstraps the first Global Admin, then exits.
+  migrate:
+    <<: *app
+    command: ["python", "-m", "intellidoc_platform.bootstrap.migrate"]
+    environment:
+      <<: *object-store
+      INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
+      INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME: ${INTELLIDOC_BOOTSTRAP_ADMIN_USERNAME:-}
+      INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD: ${INTELLIDOC_BOOTSTRAP_ADMIN_PASSWORD:-}
+      INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      <<: [*object-store, *queue, *external-provider]
+      INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
+      INTELLIDOC_JWT_SECRET: ${INTELLIDOC_JWT_SECRET:?}
+      INTELLIDOC_TOKEN_LIFETIME_MINUTES: ${INTELLIDOC_TOKEN_LIFETIME_MINUTES:-60}
+      INTELLIDOC_MAX_UPLOAD_BYTES: ${INTELLIDOC_MAX_UPLOAD_BYTES:-52428800}
+      INTELLIDOC_OUTBOX_POLL_SECONDS: ${INTELLIDOC_OUTBOX_POLL_SECONDS:-1}
+      INTELLIDOC_OUTBOX_RETENTION_DAYS: ${INTELLIDOC_OUTBOX_RETENTION_DAYS:-7}
+      # Search embeds queries; without an answer in time it searches lexically (ADR-0009), so
+      # the API does not wait for the embedding service to start.
+      INTELLIDOC_EMBEDDING_URL: http://embedding:80
+      INTELLIDOC_SEARCH_EMBEDDING_TIMEOUT_SECONDS: ${INTELLIDOC_SEARCH_EMBEDDING_TIMEOUT_SECONDS:-1}
+      INTELLIDOC_SEARCH_CANDIDATES: ${INTELLIDOC_SEARCH_CANDIDATES:-100}
+      INTELLIDOC_SEARCH_MIN_SIMILARITY: ${INTELLIDOC_SEARCH_MIN_SIMILARITY:-0.5}
+      # Answers (ADR-0010) use the local answer model service; while it starts or is left out,
+      # answers return 503, so the API does not wait for it.
+      INTELLIDOC_ANSWER_MODEL_URL: ${INTELLIDOC_ANSWER_MODEL_URL-http://answer-model:8080/v1}
+      INTELLIDOC_ANSWER_MODEL: ${INTELLIDOC_ANSWER_MODEL:-qwen3-4b-instruct-2507}
+      INTELLIDOC_ANSWER_MIN_SIMILARITY: ${INTELLIDOC_ANSWER_MIN_SIMILARITY:-0.55}
+      INTELLIDOC_CITATION_REVIEW: ${INTELLIDOC_CITATION_REVIEW:-true}
+      INTELLIDOC_RERANKER_ENABLED: ${INTELLIDOC_RERANKER_ENABLED:-false}
+      INTELLIDOC_ANSWER_CANDIDATES: ${INTELLIDOC_ANSWER_CANDIDATES:-40}
+      INTELLIDOC_ANSWER_MAX_PASSAGES: ${INTELLIDOC_ANSWER_MAX_PASSAGES:-5}
+      INTELLIDOC_ANSWER_TOKEN_BUDGET: ${INTELLIDOC_ANSWER_TOKEN_BUDGET:-2000}
+      INTELLIDOC_ANSWER_MAX_OUTPUT_TOKENS: ${INTELLIDOC_ANSWER_MAX_OUTPUT_TOKENS:-384}
+      INTELLIDOC_ANSWER_TIMEOUT_SECONDS: ${INTELLIDOC_ANSWER_TIMEOUT_SECONDS:-90}
+      INTELLIDOC_ANSWER_CONCURRENCY: ${INTELLIDOC_ANSWER_CONCURRENCY:-2}
+      # Passage map (ADR-0018).
+      INTELLIDOC_MAP_MAX_PASSAGES: ${INTELLIDOC_MAP_MAX_PASSAGES:-2000}
+      INTELLIDOC_MAP_WARM_UP: ${INTELLIDOC_MAP_WARM_UP:-true}
+      INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
+    ports:
+      # Plain HTTP for local use; TLS is terminated by the Caddy reverse proxy (planned, ADR-0016).
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rustfs:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=5)"
+      interval: 10s
+      timeout: 8s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  # Web client (ADR-0013) behind Caddy: serves the single-page app and forwards /api, /docs and
+  # /openapi.json to the API on one origin. Plain HTTP for local use and the demo; TLS follows
+  # in phase 6, when this service becomes the reverse proxy of ADR-0016.
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    image: intellidoc-web:local
+    environment:
+      INTELLIDOC_PROXY_MAX_BODY_SIZE: ${INTELLIDOC_PROXY_MAX_BODY_SIZE:-51MiB}
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  # Processing worker (ADR-0001): consumes jobs, runs Docling in a child process, writes chunks.
+  # Scale with: docker compose up --scale worker=N
+  worker:
+    <<: *app
+    command: ["python", "-m", "intellidoc_platform.bootstrap.worker"]
+    environment:
+      <<: [*object-store, *queue, *external-provider]
+      INTELLIDOC_DATABASE_URL: postgresql+psycopg://intellidoc:${POSTGRES_PASSWORD}@postgres:5432/intellidoc
+      INTELLIDOC_PROCESSING_TIMEOUT_SECONDS: ${INTELLIDOC_PROCESSING_TIMEOUT_SECONDS:-600}
+      INTELLIDOC_LEASE_MARGIN_SECONDS: ${INTELLIDOC_LEASE_MARGIN_SECONDS:-60}
+      INTELLIDOC_RECOVERY_SWEEP_SECONDS: ${INTELLIDOC_RECOVERY_SWEEP_SECONDS:-60}
+      INTELLIDOC_MAX_RECOVERIES: ${INTELLIDOC_MAX_RECOVERIES:-3}
+      INTELLIDOC_PARSER_MEMORY_LIMIT_MB: ${INTELLIDOC_PARSER_MEMORY_LIMIT_MB:-4096}
+      INTELLIDOC_PARSER_MAX_DOCUMENTS: ${INTELLIDOC_PARSER_MAX_DOCUMENTS:-50}
+      INTELLIDOC_EMBEDDING_URL: http://embedding:80
+      INTELLIDOC_EMBEDDING_BATCH_SIZE: ${INTELLIDOC_EMBEDDING_BATCH_SIZE:-16}
+      INTELLIDOC_PASSAGE_SUMMARY: ${INTELLIDOC_PASSAGE_SUMMARY:-false}
+      INTELLIDOC_CHUNK_MAX_TOKENS: ${INTELLIDOC_CHUNK_MAX_TOKENS:-512}
+      # Field extraction with the local model, or the external provider while a Global Admin
+      # has enabled it for extraction (ADR-0019, ADR-0021).
+      INTELLIDOC_ANSWER_MODEL_URL: ${INTELLIDOC_ANSWER_MODEL_URL-http://answer-model:8080/v1}
+      INTELLIDOC_ANSWER_MODEL: ${INTELLIDOC_ANSWER_MODEL:-qwen3-4b-instruct-2507}
+      INTELLIDOC_EXTRACTION_TIMEOUT_SECONDS: ${INTELLIDOC_EXTRACTION_TIMEOUT_SECONDS:-300}
+      INTELLIDOC_EXTRACTION_TEXT_BUDGET: ${INTELLIDOC_EXTRACTION_TEXT_BUDGET:-10000}
+      INTELLIDOC_LOG_LEVEL: ${INTELLIDOC_LOG_LEVEL:-INFO}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+      embedding:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # BAAI/bge-m3 served by text-embeddings-inference on CPU (ADR-0014); the model is in the image.
+  # Not published: only the worker (passages) and the API (search queries) call it.
+  embedding:
+    image: intellidoc-embedding:local
+    build:
+      context: .
+      dockerfile: docker/embedding.Dockerfile
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      # Loading and warming up the model takes about a minute on CPU.
+      start_period: 180s
+    restart: unless-stopped
+
+  # Local answer model service (ADR-0010, ADR-0015): llama.cpp server on CPU with the model in the
+  # image (docker/answer-model.Dockerfile). Not published: only the API calls it. An operator who
+  # uses only an external provider may leave it out (US-16).
+  answer-model:
+    image: intellidoc-answer-model:local
+    build:
+      context: .
+      dockerfile: docker/answer-model.Dockerfile
+    environment:
+      # CPU threads for generation and prompt processing; -1: chosen by llama.cpp.
+      LLAMA_ARG_THREADS: ${ANSWER_MODEL_THREADS:--1}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      # Loading the model takes seconds to a minute on CPU.
+      start_period: 180s
+    restart: unless-stopped
+
+  # The embedding service for the Embedder contract tests, from the same image; only with
+  # --profile test:  docker compose --profile test up -d embedding-test
+  # INTELLIDOC_TEST_EMBEDDING_URL=http://127.0.0.1:8081
+  embedding-test:
+    image: intellidoc-embedding:local
+    build:
+      context: .
+      dockerfile: docker/embedding.Dockerfile
+    profiles: [test]
+    ports:
+      - "127.0.0.1:8081:80"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+
+  # The answer model service for the AnswerModel contract tests, from the same image; only with
+  # --profile test:  docker compose --profile test up -d answer-model-test
+  # INTELLIDOC_TEST_ANSWER_MODEL_URL=http://127.0.0.1:8082/v1
+  answer-model-test:
+    image: intellidoc-answer-model:local
+    build:
+      context: .
+      dockerfile: docker/answer-model.Dockerfile
+    profiles: [test]
+    ports:
+      - "127.0.0.1:8082:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 180s
+
+  # Throwaway database for the PostgreSQL contract tests; started only with --profile test:
+  #   docker compose --profile test up -d postgres-test
+  # INTELLIDOC_TEST_DATABASE_URL=postgresql+psycopg://intellidoc:intellidoc-test@127.0.0.1:5433/intellidoc_test
+  postgres-test:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    profiles: [test]
+    environment:
+      POSTGRES_DB: intellidoc_test
+      POSTGRES_USER: intellidoc
+      POSTGRES_PASSWORD: intellidoc-test  # not a secret: test data only, reachable from localhost only
+    ports:
+      - "127.0.0.1:5433:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U intellidoc -d intellidoc_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  # Throwaway RustFS for the ObjectStore contract tests; started only with --profile test:
+  #   docker compose --profile test up -d rustfs-test
+  # INTELLIDOC_TEST_S3_ENDPOINT_URL=http://127.0.0.1:9002 (credentials below)
+  rustfs-test:
+    image: rustfs/rustfs:1.0.6
+    profiles: [test]
+    environment:
+      RUSTFS_ACCESS_KEY: intellidoc-test  # not a secret: test data only, reachable from localhost only
+      RUSTFS_SECRET_KEY: intellidoc-test-secret
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+    ports:
+      - "127.0.0.1:9002:9000"
+    tmpfs:
+      - /data:uid=10001,gid=10001
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  # Throwaway RabbitMQ for the JobPublisher contract tests; started only with --profile test:
+  #   docker compose --profile test up -d rabbitmq-test
+  # INTELLIDOC_TEST_AMQP_URL=amqp://intellidoc:intellidoc-test@127.0.0.1:5673/%2F
+  rabbitmq-test:
+    image: rabbitmq:4.3.8-alpine
+    profiles: [test]
+    environment:
+      RABBITMQ_DEFAULT_USER: intellidoc
+      RABBITMQ_DEFAULT_PASS: intellidoc-test  # not a secret: test data only, reachable from localhost only
+    ports:
+      - "127.0.0.1:5673:5672"
+    tmpfs:
+      - /var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+
+volumes:
+  postgres-data:
+  rustfs-data:
+  rabbitmq-data:

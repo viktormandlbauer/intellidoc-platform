@@ -22,10 +22,10 @@ sequenceDiagram
 
     C->>API: Log in (username, password)
     API->>PG: Load user by username
-    PG-->>API: password_hash, active, token_version
-    API->>API: Verify password (Argon2id)
+    PG-->>API: password_hash, active, token_version (or no row)
+    API->>API: Verify password (Argon2id) against the stored hash,<br/>or against a dummy hash if the user is unknown
     alt unknown user, wrong password or inactive user
-        API-->>C: 401
+        API-->>C: 401, same response in every case
     else valid
         API->>API: Sign JWT (sub, iat, exp, ver = token_version)
         API-->>C: 200, access token
@@ -149,6 +149,9 @@ sequenceDiagram
         end
         R->>PG: Commit
     end
+    loop every cleanup interval
+        R->>PG: Delete a batch of rows published before the retention period (SKIP LOCKED)
+    end
     Note over R,MQ: A crash between publish and commit causes a duplicate message,<br/>which the worker's conditional claim drops
 ```
 
@@ -173,9 +176,9 @@ sequenceDiagram
     alt no row updated (claimed elsewhere, finished, inactive or older generation)
         W->>MQ: Ack, drop
     else claimed with attempt n
-        W->>X: Convert document, wait until the deadline (started_at + timeout)
-        X->>S3: Read original
-        S3-->>X: PDF
+        W->>S3: Read original
+        S3-->>W: PDF, written to a temporary file
+        W->>X: Convert the file, wait until the deadline (started_at + timeout)
         X->>X: Text layer, OCR per page, layout
         X-->>W: Progress: conversion done
         W->>PG: Fenced: step chunk
@@ -195,7 +198,7 @@ sequenceDiagram
             W->>E: Embed passages (remaining time as timeout)
             E-->>W: Vectors
             W->>PG: Fenced: step index
-            W->>PG: One transaction: lock document, check active and attempt n,<br/>delete old chunks, insert new chunks, set indexed
+            W->>PG: One transaction: lock document, check active and attempt n,<br/>delete old text chunks, insert new chunks, set indexed,<br/>with a template: extraction pending, generation + 1, outbox row (extract)
             W->>MQ: Ack
         end
     end
@@ -229,7 +232,7 @@ sequenceDiagram
     end
 
     MQ->>D: Job dead-lettered after the delivery limit
-    D->>PG: failed, step deliver, only if still pending and generation current
+    D->>PG: failed, step deliver, only if still pending, generation current,<br/>document and repository active
     D->>MQ: Ack
 ```
 
@@ -245,7 +248,7 @@ sequenceDiagram
     participant E as Embedding service
     participant PG as PostgreSQL
 
-    R->>API: Search (query 1–500 chars, optional repository IDs, page)
+    R->>API: POST /search (query 1–500 chars, optional repository IDs, offset, limit)
     Note over API,PG: Authenticate
     API->>PG: IDs of active repositories with a role (Global Admin: all active), no cache
     alt lookup fails
@@ -263,7 +266,8 @@ sequenceDiagram
         else embedding service fails or times out
             API->>PG: Same statement without the vector sub-query
         end
-        PG-->>API: Page of hits (page number, excerpt), total count
+        PG-->>API: Page of hits (page number, best passage), total count
+        API->>API: Excerpt around the query in each hit's best passage
         API-->>R: 200, hits and total count (semantic: false without vector)
     end
 ```
@@ -313,4 +317,96 @@ sequenceDiagram
             end
         end
     end
+```
+
+## 9. Download
+
+[ADR-0011](../docs/adr/0011-store-originals-in-rustfs.md), [ADR-0002](../docs/adr/0002-use-python-and-fastapi-with-ports-and-adapters.md), US-6, REQ-DOC-5.
+Any status can be downloaded; only activity and the role decide.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor R as Reader
+    participant API
+    participant PG as PostgreSQL
+    participant S3 as RustFS
+
+    R->>API: Download document (document ID)
+    Note over API,PG: Authenticate
+    API->>PG: Load document with its repository and the Principal's role there
+    alt document missing or inactive, repository inactive, or no role (Global Admin: always a role)
+        API-->>R: 404
+    else Reader or higher
+        API->>S3: Get object under key from document ID, streamed
+        S3-->>API: PDF bytes
+        API-->>R: 200, application/pdf with the stored name, streamed without holding the file in memory
+    end
+```
+
+## 10. Deactivate a document
+
+[ADR-0009](../docs/adr/0009-use-postgresql-with-pgvector-as-search-index.md), [ADR-0007](../docs/adr/0007-deliver-processing-jobs-via-rabbitmq-with-transactional-outbox.md), US-9, REQ-DOC-6, REQ-DOC-7.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Contributor
+    participant API
+    participant PG as PostgreSQL
+
+    C->>API: Deactivate document (document ID)
+    Note over API,PG: Authenticate
+    API->>PG: Load document with its repository and the Principal's role there
+    alt document missing or inactive, repository inactive, or no role (Global Admin: always a role)
+        API-->>C: 404
+    else Reader, or Contributor who is not the uploader
+        API-->>C: 403
+    else Contributor who uploaded it, Repo Admin or Global Admin
+        API->>PG: Set inactive if still active (waits for the row lock of a running indexing transaction)
+        alt no row updated (deactivated concurrently)
+            API-->>C: 404
+        else updated
+            API-->>C: 204
+        end
+    end
+    Note over API,PG: Original and metadata stay in storage (AC-9.4).<br/>The next listing, download and search exclude the document.<br/>A worker processing it writes nothing at its next step boundary or in the indexing transaction.
+```
+
+## 11. Extracting template fields
+
+[ADR-0019](../docs/adr/0019-extract-template-fields-with-the-local-model-after-indexing.md), REQ-EXT-6, REQ-EXT-9.
+The extraction job is delivered by the outbox relay of §4 like a processing job, with kind `extract`.
+Here "fenced" means conditional on extraction status `extracting` and the claimed extraction attempt.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MQ as RabbitMQ
+    participant W as Worker: field extractor
+    participant M as Local answer model
+    participant E as Embedding service
+    participant PG as PostgreSQL
+
+    MQ->>W: Job(extract, document_id, enqueue_generation), prefetch 1
+    W->>PG: Claim if extraction pending, generation current,<br/>document indexed and active, repository active:<br/>extracting, attempt + 1, started_at
+    alt no row updated
+        W->>MQ: Ack, drop
+    else claimed with attempt n
+        W->>PG: Read template and the document's text chunks in order
+        W->>W: Prompt: fields with labels, types, instructions;<br/>chunks with page markers up to the character budget
+        W->>M: Chat completion, response_format = JSON schema of the template<br/>(remaining time as timeout)
+        alt timeout, error or unparsable response
+            W->>PG: Fenced: failed, error message
+            W->>MQ: Ack
+        else values returned
+            M-->>W: {key: {value, page}}
+            W->>W: Convert each value to its field type,<br/>empty if it does not fit, page only if sent
+            W->>E: Embed fields chunk ("label: value" lines)
+            E-->>W: Vector, or none if unavailable
+            W->>PG: One transaction: lock extraction row, check attempt n and document active,<br/>replace values that are not manual, replace fields chunk,<br/>extracted, template version
+            W->>MQ: Ack
+        end
+    end
+    Note over W,PG: Expired lease → recovery sweep requeues with the next generation or fails after repeated interruptions.<br/>Dead-lettered job of the current generation → failed with "the job could not be delivered".
 ```
